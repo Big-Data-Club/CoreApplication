@@ -64,6 +64,10 @@ export class Library {
     if (input.tab === "favorites") clauses.push("favorite");
     if (input.tab === "shared") clauses.push("shared");
     if (input.tab === "private") clauses.push("private");
+    if (input.tab === "unfiled")
+      clauses.push(`id IN (SELECT id FROM visible
+        WHERE space_kind='personal' AND owner_id=$1 AND field_id IS NULL
+        ${input.parent ? "" : "AND parent_id IS NULL AND kind='page'"})`);
     if (input.parent) clauses.push(`parent_id=${bind(input.parent)}::uuid`);
     if (input.q) clauses.push(`title ILIKE ${bind(`%${escaped(input.q)}%`)}`);
     const rules = input.filters.map((rule) => {
