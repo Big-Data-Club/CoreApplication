@@ -41,7 +41,7 @@ async function manual(pool, count) {
   );
 }
 
-for (const count of [1, 8, 10]) {
+for (const count of [1, 8, 10, 11]) {
   only(
     `adopts ${count} manually applied migrations, preserves data and safely retries`,
     async () => {
@@ -77,6 +77,53 @@ for (const count of [1, 8, 10]) {
       });
     },
   );
+}
+
+async function manualUpgrade(pool, applyNext = true) {
+  await manual(pool, 10);
+  await pool.query("CREATE TABLE workspace_migrations(name text PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now())");
+  await pool.query("INSERT INTO workspace_migrations(name) SELECT unnest($1::text[])", [names.slice(0, 10)]);
+  if (!applyNext) return;
+  await pool.query(await readFile(files[10].file, "utf8"));
+  const requestId = randomUUID();
+  await pool.query("INSERT INTO workspace_mcp_page_requests(user_id,request_id,payload_hash) VALUES('baseline',$1,'existing-receipt')", [requestId]);
+  return requestId;
+}
+
+only("applies 011 normally when 001–010 are recorded and no manual upgrade exists", async () => {
+  await isolated(async pool => {
+    await manualUpgrade(pool, false);
+    await migrate(pool);
+    await requireSchema(pool);
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM workspace_mcp_page_requests")).rows[0].count, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM workspace_migrations")).rows[0].count, names.length);
+  });
+});
+
+only("adopts manual 011 after recorded 001–010, preserving receipts and safe concurrent retries", async () => {
+  await isolated(async pool => {
+    const requestId = await manualUpgrade(pool);
+    await Promise.all([migrate(pool), migrate(pool)]);
+    await requireSchema(pool);
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM workspace_migrations")).rows[0].count, names.length);
+    assert.equal((await pool.query("SELECT payload_hash FROM workspace_mcp_page_requests WHERE request_id=$1", [requestId])).rows[0].payload_hash, "existing-receipt");
+    assert.equal((await pool.query("SELECT name FROM workspace_users WHERE id='baseline'")).rows[0].name, "Existing user");
+  });
+});
+
+for (const [label, mutation] of [
+  ["index", "DROP INDEX workspace_mcp_page_requests_page_idx"],
+  ["foreign key", "ALTER TABLE workspace_mcp_page_requests DROP CONSTRAINT workspace_mcp_page_requests_page_id_fkey"],
+]) {
+  only(`rejects a manually applied 011 missing its ${label} without updating the ledger`, async () => {
+    await isolated(async pool => {
+      const requestId = await manualUpgrade(pool);
+      await pool.query(mutation);
+      await assert.rejects(migrate(pool), /do not match a known migration prefix/);
+      assert.equal((await pool.query("SELECT count(*)::int AS count FROM workspace_migrations")).rows[0].count, 10);
+      assert.equal((await pool.query("SELECT payload_hash FROM workspace_mcp_page_requests WHERE request_id=$1", [requestId])).rows[0].payload_hash, "existing-receipt");
+    });
+  });
 }
 
 only(

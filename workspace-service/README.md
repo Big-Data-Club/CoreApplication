@@ -27,10 +27,12 @@ Production sets `WORKSPACE_DATABASE_NAME=bdc_workspace`; startup verifies the
 actual database name before migration or schema checks, rejecting an incorrectly
 configured connection before creating tables. Local Compose expects `workspace`.
 
-If SQL was applied manually in Neon without `workspace_migrations`, startup
+If SQL was applied manually in Neon without `workspace_migrations`, or newer SQL
+was applied after earlier migrations were already recorded, startup
 compares the existing Workspace tables, columns, defaults, constraints and indexes
 against each contiguous migration prefix in a temporary reference schema. Only
-an exact match is recorded in the empty ledger; remaining migrations then run
+an exact match consistent with the recorded prefix is accepted. Only the missing
+ledger entries are recorded; remaining migrations then run
 normally in the same transaction. Existing user/page data is preserved, and the
 four-version retention policy is enforced when adopting migration 009. A partial
 or changed schema is rejected without recording migrations. This recovery needs

@@ -101,6 +101,11 @@ Workspace Mentor/MCP rollout (PR #93): deploy the matching frontend, AI HTTP
 and Workspace images. Production applies `V014__mcp_api_keys.sql`, then
 `V026__workspace_mcp_key_scopes.sql` in the AI database before rollout;
 Workspace applies `011_mcp_page_requests.sql` in its own database before ready.
+If 011 was already applied manually while the ledger still ends at 010, use
+the migration runner with partial-ledger adoption support. It verifies the
+complete known schema, including keys and indexes, before recording missing
+entries. A mismatch aborts the transaction. Do not drop the existing receipt
+table or insert an unverified ledger row to bypass `relation already exists`.
 If startup migration is disabled, apply 011 through the Workspace migration
 runner first. Keep both migrations on rollback; existing LMS MCP scopes remain
 valid. Verify the schema runner reports all releases, including AI quiz-index

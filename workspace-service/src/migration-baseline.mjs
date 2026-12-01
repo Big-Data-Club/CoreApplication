@@ -29,13 +29,19 @@ async function schemaSignature(client, schema, tables) {
     .replaceAll(`${schema}.`, "");
 }
 
-// Only adopt an exact, contiguous migration prefix when the ledger is empty.
+// Only adopt an exact, contiguous migration prefix, including manual upgrades
+// applied after earlier releases have already been recorded in the ledger.
 // Build reference schemas inside the caller's transaction; never modify live tables.
 export async function baselineManualSchema(client, migrations) {
   const { rows: ledger } = await client.query(
-    "SELECT name FROM workspace_migrations LIMIT 1",
+    "SELECT name FROM workspace_migrations",
   );
-  if (ledger.length) return;
+  const recorded = new Set(ledger.map(({ name }) => name));
+  if (migrations.every(({ name }) => recorded.has(name))) return;
+  if (ledger.length && (
+    ledger.length > migrations.length ||
+    migrations.slice(0, ledger.length).some(({ name }) => !recorded.has(name))
+  )) throw new Error("Workspace migration ledger is not a known contiguous prefix; inspect it before retrying.");
   const { rows: context } = await client.query(
     "SELECT current_schema() AS schema, current_setting('search_path') AS path, to_regclass('workspace_users') AS users",
   );
@@ -62,13 +68,14 @@ export async function baselineManualSchema(client, migrations) {
   const actual = await schemaSignature(client, schema, tables);
   const prefix = signatures.findIndex((entry) => entry.value === actual);
   await client.query(`DROP SCHEMA ${identifier(reference)} CASCADE`);
-  if (prefix < 0)
+  if (prefix < 0 || prefix + 1 < ledger.length)
     throw new Error(
-      "Workspace tables exist without a migration ledger and do not match a known migration prefix. No changes were applied; inspect the schema before retrying.",
+      "Workspace tables do not match a known migration prefix consistent with the ledger. No changes were applied; inspect the schema before retrying.",
     );
   // Migration 009 has a data policy as well as an index. Reapply its bounded
   // cleanup so matching DDL alone cannot bypass the four-version policy.
-  const adopted = migrations.slice(0, prefix + 1);
+  const adopted = migrations.slice(ledger.length, prefix + 1);
+  if (!adopted.length) return;
   const retention = adopted.find(
     (entry) => entry.name === "009_bounded_versions.sql",
   );
