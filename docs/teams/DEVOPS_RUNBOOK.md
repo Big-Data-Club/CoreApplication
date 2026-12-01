@@ -97,6 +97,34 @@ readiness. Migration 009 retains only four snapshots/page; 010 enables notebook
 copies into authorized team spaces. AI Workspace is disabled by default.
 A frontend pointer change alone does not provision Workspace infrastructure.
 
+Workspace Mentor/MCP rollout (PR #93): deploy the matching frontend, AI HTTP
+and Workspace images. Production applies `V014__mcp_api_keys.sql`, then
+`V026__workspace_mcp_key_scopes.sql` in the AI database before rollout;
+Workspace applies `011_mcp_page_requests.sql` in its own database before ready.
+If startup migration is disabled, apply 011 through the Workspace migration
+runner first. Keep both migrations on rollback; existing LMS MCP scopes remain
+valid. Verify the schema runner reports all releases, including AI quiz-index
+V026/V027 from main: the Workspace V026 has a different filename.
+
+The external Workspace MCP profile stays disabled until `WORKSPACE_MCP_SECRET`
+is configured (at least 32 bytes) in `bdc-secrets`, shared by AI HTTP and
+Workspace. Restart both after rotation; do not reuse JWT/service credentials.
+Keep `/internal/mcp/workspace` private to the cluster. Users initialize their
+personal space in Workspace, then create an expiring Workspace-scoped MCP key
+in their account and use `/mcp/workspace`. This grants personal-page creation,
+not team writes or access to LMS tools. Confirmation is a client assertion;
+the scoped credential is the actual authorization. Test revoked keys, a foreign
+destination, request replay and reuse of a request ID with different content.
+Do not log the shared secret, bearer keys or note bodies.
+
+Capacity follow-up: library search normalizes Markdown and checks visibility
+for up to 60 candidates with per-page reads. Before expanding to large spaces,
+measure SQL plans and Neon round trips; prefer set-based ancestor/field ACL
+checks plus indexed normalized search and pagination. Preserve hidden-parent
+checks when optimizing. Coalesce MCP `last_used_at` writes separately without
+caching Workspace revocation. These are follow-up improvements, not measured
+capacity guarantees.
+
 Studio/MCP rollout (2026-10-21): apply AI migration V022 before deploying the
 matching HTTP, worker and frontend images. New Studio artifacts require a
 separate private unversioned MinIO bucket (default `<MINIO_BUCKET>-studio-temporary`),

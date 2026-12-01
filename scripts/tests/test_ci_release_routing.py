@@ -66,6 +66,19 @@ class ReleaseRoutingTests(unittest.TestCase):
         self.assertEqual(result["services"], "")
         self.assertEqual(result["should_build"], "false")
 
+    def test_workspace_mcp_release_applies_scopes_before_rollout(self):
+        result = self.select(AI_CHANGED="true", WORKSPACE_CHANGED="true")
+        self.assertIn("ai-service", result["services"].split(","))
+        self.assertIn("workspace-service", result["services"].split(","))
+        steps = self.production["jobs"]["deploy"]["steps"]
+        migration = next(step for step in steps if step.get("name") == "Apply AI schema migrations before rollout")
+        rollout = next(step for step in steps if step.get("name") == "Deploy immutable images and verify rollouts")
+        self.assertLess(steps.index(migration), steps.index(rollout))
+        self.assertIn("'ai-service'", migration["if"])
+        script = migration["run"]
+        self.assertLess(script.index("V014__mcp_api_keys.sql"), script.index("V026__workspace_mcp_key_scopes.sql"))
+        self.assertTrue((ROOT / "ai-service/migrations/releases/2026-11/V026__workspace_mcp_key_scopes.sql").is_file())
+
     def test_manual_worker_release_selects_migrations_and_consumers_first(self):
         result = self.select(GITHUB_EVENT_NAME="workflow_dispatch", MANUAL_IMAGE_TAG="compatible-sha",
                              MANUAL_SERVICES="ai-worker")

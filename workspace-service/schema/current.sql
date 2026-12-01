@@ -294,6 +294,15 @@ CREATE TABLE public.workspace_fields (
 
 
 
+CREATE TABLE public.workspace_mcp_page_requests (
+    user_id text NOT NULL,
+    request_id uuid NOT NULL,
+    payload_hash text NOT NULL,
+    page_id uuid
+);
+
+
+
 CREATE TABLE public.workspace_notifications (
     id uuid NOT NULL,
     user_id text NOT NULL,
@@ -443,6 +452,11 @@ ALTER TABLE ONLY public.workspace_fields
 
 
 
+ALTER TABLE ONLY public.workspace_mcp_page_requests
+    ADD CONSTRAINT workspace_mcp_page_requests_pkey PRIMARY KEY (user_id, request_id);
+
+
+
 ALTER TABLE ONLY public.workspace_notifications
     ADD CONSTRAINT workspace_notifications_pkey PRIMARY KEY (id);
 
@@ -519,6 +533,10 @@ CREATE INDEX versions_page ON public.page_versions USING btree (page_id, created
 
 
 CREATE INDEX workspace_fields_space ON public.workspace_fields USING btree (space_id, created_at);
+
+
+
+CREATE INDEX workspace_mcp_page_requests_page_idx ON public.workspace_mcp_page_requests USING btree (page_id);
 
 
 
@@ -767,6 +785,16 @@ ALTER TABLE ONLY public.workspace_fields
 
 
 
+ALTER TABLE ONLY public.workspace_mcp_page_requests
+    ADD CONSTRAINT workspace_mcp_page_requests_page_id_fkey FOREIGN KEY (page_id) REFERENCES public.pages(id) ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY public.workspace_mcp_page_requests
+    ADD CONSTRAINT workspace_mcp_page_requests_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.workspace_users(id) ON DELETE CASCADE;
+
+
+
 ALTER TABLE ONLY public.workspace_notifications
     ADD CONSTRAINT workspace_notifications_page_id_fkey FOREIGN KEY (page_id) REFERENCES public.pages(id);
 
@@ -860,6 +888,9 @@ SET row_security = off;
 
 
 
+
+
+
 SELECT pg_catalog.setval('public.page_visits_id_seq', 1, false);
 
 -- Record the historical identities covered by this fresh baseline.
@@ -874,4 +905,5 @@ INSERT INTO public.workspace_migrations (name) VALUES
 ('007_page_cover_image.sql'),
 ('008_library.sql'),
 ('009_bounded_versions.sql'),
-('010_notebook_destinations.sql');
+('010_notebook_destinations.sql'),
+('011_mcp_page_requests.sql');

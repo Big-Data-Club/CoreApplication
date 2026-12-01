@@ -107,6 +107,10 @@
       "sha256": "cf44c73285d110e9d7414146b13f0d3f31322a27c8584758da428cb44911a03f"
     },
     {
+      "path": "migrations/releases/2026-11/V026__workspace_mcp_key_scopes.sql",
+      "sha256": "b519aa1f0cd79511bd77a88493434d0a7eb0255625adb0f30b7cce343c6cbb36"
+    },
+    {
       "path": "migrations/releases/2026-11-27/V027__quiz_index_recovery.sql",
       "sha256": "ac888bc527694c7020491f45772465bad242e610bb84025cc81cf1701b852249"
     },
@@ -115,7 +119,7 @@
       "sha256": "9d918db194ef4c07e0f9be09eda9ea5ff136f11d485e3cb9ade0f6578f115b74"
     }
   ],
-  "current_sha256": "c1e4d544a686b795853af671040ab9a2f6c1f8805f6f0be85d2503d6915ec098",
+  "current_sha256": "84d0b8c0a00230bc541450369e515a206e126907a11772bc9bc60349003444ba",
   "requires_jpa_organizations": false,
   "adjustments": [
     "idx_sr_student_due_today: replace volatile CURRENT_DATE predicate with IS NOT NULL"

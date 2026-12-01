@@ -12,6 +12,7 @@ import { HttpError } from "../src/errors.mjs";
 import { jwtIdentity } from "../src/auth.mjs";
 
 const enabled = Boolean(process.env.TEST_DATABASE_URL);
+const mcpSecret = "workspace-mcp-integration-test-secret";
 let pool, server, services, base, closeRealtime;
 const users = {
   alice: { id: "901", email: "alice@workspace.test", name: "Alice" },
@@ -34,6 +35,7 @@ before(async () => {
   await migrate(pool);
   services = createApplication({
     pool,
+    mcpSecret,
     origins: ["http://workspace.test"],
     identity: async (req) => {
       const user = users[req.headers.authorization?.replace("Bearer ", "")];
@@ -116,6 +118,52 @@ function change(text) {
   return update;
 }
 const only = enabled ? test : test.skip;
+
+only("Workspace MCP creates one owned page under concurrent retries", async () => {
+  const aliceSpace = (await home()).spaces.find((space) => space.kind === "personal");
+  const bobSpace = (await home("bob")).spaces.find((space) => space.kind === "personal");
+  const mcpBase = new URL("/internal/mcp/workspace/", base);
+  const payload = {
+    destination_id: aliceSpace.id,
+    request_id: randomUUID(),
+    title: "Ghi chú đọc bài",
+    markdown: "# Tóm tắt\n\n```python\nprint('example')\n```",
+    source_url: "https://example.test/article",
+  };
+  async function mcp(path, body, { secret = mcpSecret, scope = body ? "workspace:create" : "workspace:read" } = {}) {
+    const response = await fetch(new URL(path, mcpBase), {
+      method: body ? "POST" : "GET",
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        "X-Workspace-Actor": users.alice.id,
+        "X-Workspace-Scope": scope,
+        "Content-Type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, data: await response.json() };
+  }
+
+  assert.equal((await mcp("destinations", null, { secret: "wrong-key" })).status, 401);
+  assert.deepEqual((await mcp("destinations")).data.destinations.map(({ id }) => id), [aliceSpace.id]);
+  assert.equal((await mcp("pages", payload, { scope: "workspace:read" })).status, 403);
+  assert.equal((await mcp("pages", { ...payload, destination_id: bobSpace.id })).status, 404);
+  assert.equal((await mcp("pages", { ...payload, source_url: "javascript:alert(1)" })).status, 400);
+
+  const replies = await Promise.all([mcp("pages", payload), mcp("pages", payload)]);
+  assert.deepEqual(replies.map(({ status }) => status).sort(), [200, 201]);
+  const pageId = replies[0].data.page_id;
+  assert.equal(replies[1].data.page_id, pageId);
+  assert.equal((await mcp("pages", { ...payload, title: "Different content" })).status, 409);
+  const page = await request("alice", `/pages/${pageId}`);
+  assert.equal(page.status, 200);
+  assert.equal(page.data.initial_markdown, payload.markdown);
+  assert.equal(page.data.sources[0].url, payload.source_url);
+  assert.equal((await request("bob", `/pages/${pageId}`)).status, 404);
+  assert.equal((await request("alice", `/pages/${pageId}/archive`, "POST")).status, 200);
+  assert.equal((await request("alice", `/pages/${pageId}`, "DELETE")).status, 200);
+  assert.equal((await mcp("pages", payload)).status, 404);
+});
 
 only(
   "pre-migrated runtime accepts the current schema and rejects missing migrations",
@@ -472,6 +520,123 @@ only(
 
 const library = (actor, input = {}) =>
   request(actor, `/library?${new URLSearchParams({ tab: "all", ...input })}`);
+only(
+  "search finds unopened Markdown, returns the matched passage and uses the saved document after initialization",
+  async () => {
+    const query = (text) => `?q=${encodeURIComponent(text)}`;
+    const page = await create("alice", {
+      title: "Database và Data Warehouse",
+      markdown:
+        `${"Giới thiệu. ".repeat(30)}\nLược đồ bông tuyết và Đối chiếu 100%_chính xác.`.normalize(
+          "NFD",
+        ),
+    });
+    for (const path of ["/search", "/tab-pages"]) {
+      for (const text of [
+        "LƯỢC ĐỒ BÔNG TUYẾT",
+        "luoc do bong tuyet",
+        "100%_chinh",
+      ]) {
+        const result = await request("alice", path + query(text));
+        assert.equal(result.status, 200);
+        assert.deepEqual(
+          result.data.map((item) => item.id),
+          [page.id],
+        );
+        assert.match(
+          result.data[0].snippet,
+          text === "100%_chinh" ? /100%_chính xác/ : /^….+Lược đồ bông tuyết/,
+        );
+      }
+      assert.deepEqual((await request("alice", path + query("%%"))).data, []);
+      assert.deepEqual(
+        (await request("bob", path + query("luoc do bong tuyet"))).data,
+        [],
+      );
+    }
+    const initialized = await request(
+      "alice",
+      `/pages/${page.id}/initialize`,
+      "POST",
+      {
+        operation_id: randomUUID(),
+        generation: 1,
+        update: change("Đã sửa thành lý thuyết giao dịch."),
+      },
+    );
+    assert.equal(initialized.status, 200);
+    for (const path of ["/search", "/tab-pages"]) {
+      assert.deepEqual(
+        (await request("alice", path + query("luoc do bong tuyet"))).data,
+        [],
+      );
+      const result = await request(
+        "alice",
+        path + query("ly thuyet giao dich"),
+      );
+      assert.equal(result.data[0].id, page.id);
+      assert.match(result.data[0].snippet, /lý thuyết giao dịch/);
+    }
+  },
+);
+only(
+  "unfiled library lists personal root notes and keeps pages reachable after filing",
+  async () => {
+    const note = await create("alice", { title: "Ghi chú để xếp" });
+    const child = await create("alice", { parent_id: note.id });
+    await create("alice", { kind: "database" });
+    const field = await createField(note.space_id, "Data Engineering");
+    await create("alice", { field_id: field.id });
+    const shared = await create("bob");
+    const invitation = await request("bob", "/invitations", "POST", {
+      page_id: shared.id,
+      email: users.alice.email,
+      role: "viewer",
+    });
+    assert.equal(invitation.status, 201);
+    assert.equal(
+      (
+        await request(
+          "alice",
+          `/invitations/${invitation.data.id}/respond`,
+          "POST",
+          {
+            action: "accept",
+          },
+        )
+      ).status,
+      200,
+    );
+    const list = (parent) =>
+      library(
+        "alice",
+        parent ? { tab: "unfiled", parent } : { tab: "unfiled" },
+      );
+    const unfiled = await list();
+    assert.equal(unfiled.status, 200);
+    assert.deepEqual(
+      unfiled.data.items.map((item) => item.id),
+      [note.id],
+    );
+    assert.deepEqual(
+      (await list(note.id)).data.items.map((item) => item.id),
+      [child.id],
+    );
+    const result = await request("alice", `/pages/${note.id}`, "PATCH", {
+      version: note.version,
+      field_id: field.id,
+    });
+    assert.equal(result.status, 200);
+    assert.equal((await list()).data.total, 0);
+    assert.equal(
+      (await request("alice", `/pages/${note.id}`)).data.field_id,
+      field.id,
+    );
+    assert.ok(
+      (await library("alice")).data.items.some((item) => item.id === note.id),
+    );
+  },
+);
 only(
   "library aggregates only accessible active pages and redacts inaccessible sources and people",
   async () => {

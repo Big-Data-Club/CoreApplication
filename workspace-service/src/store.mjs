@@ -10,6 +10,19 @@ export const ranks = {
 };
 export const roleSql = (alias) =>
   `CASE ${alias}.role WHEN 'owner' THEN 5 WHEN 'manager' THEN 4 WHEN 'editor' THEN 3 WHEN 'commenter' THEN 2 WHEN 'viewer' THEN 1 ELSE 0 END`;
+
+const vietnameseLetters = [
+  "aàáảãạăằắẳẵặâầấẩẫậ",
+  "dđ",
+  "eèéẻẽẹêềếểễệ",
+  "iìíỉĩị",
+  "oòóỏõọôồốổỗộơờớởỡợ",
+  "uùúủũụưừứửữự",
+  "yỳýỷỹỵ",
+];
+const searchKey = (value) =>
+  `lower(translate(${value}, '${vietnameseLetters.map((letters) => letters + letters.toUpperCase()).join("")}', '${vietnameseLetters.map((letters) => letters[0].repeat(letters.length * 2)).join("")}'))`;
+
 export class Store {
   constructor(pool) {
     this.pool = pool;
@@ -238,27 +251,40 @@ export class Store {
   }
   async search(user, query) {
     if (query.trim().length < 2) return [];
-    const { rows } = await this.pool.query(
-      `SELECT p.id,p.title,p.icon,p.space_id,p.field_id,left(d.search_text,180) snippet FROM pages p JOIN page_documents d ON d.page_id=p.id WHERE p.archived_at IS NULL AND (p.title ILIKE $2 OR d.search_text ILIKE $2) AND (EXISTS(SELECT 1 FROM space_members m WHERE m.space_id=p.space_id AND m.user_id=$1) OR EXISTS(SELECT 1 FROM page_grants g WHERE g.page_id=p.id AND g.user_id=$1)) ORDER BY p.updated_at DESC LIMIT 60`,
-      [user.id, `%${query.replace(/[\\%_]/g, "\\$&")}%`],
-    );
-    const visible = [];
-    for (const row of rows) {
-      try {
-        await this.page(this.pool, row.id, user);
-        visible.push(row);
-      } catch {}
-    }
-    return visible;
+    return this.#findPages(user, query);
   }
   async tabPages(user, query, fieldId) {
     if (fieldId) await this.field(this.pool, fieldId, user);
-    const rows = (
-      await this.pool.query(
-        `SELECT p.id,p.title,p.icon,p.space_id,p.field_id,p.updated_at,f.opened_at,left(d.search_text,240) snippet FROM pages p JOIN page_documents d ON d.page_id=p.id LEFT JOIN page_preferences f ON f.page_id=p.id AND f.user_id=$1 WHERE p.archived_at IS NULL AND p.kind<>'record' AND ($3::uuid IS NULL OR p.field_id=$3) AND (p.title ILIKE $2 OR d.search_text ILIKE $2) AND (EXISTS(SELECT 1 FROM space_members m WHERE m.space_id=p.space_id AND m.user_id=$1) OR EXISTS(SELECT 1 FROM page_grants g WHERE g.page_id=p.id AND g.user_id=$1)) ORDER BY COALESCE(f.opened_at,p.updated_at) DESC LIMIT 60`,
-        [user.id, `%${query}%`, fieldId || null],
-      )
-    ).rows;
+    return this.#findPages(user, query, { fieldId, tabPicker: true });
+  }
+  async #findPages(user, query, { fieldId, tabPicker = false } = {}) {
+    const term = query.trim().replace(/\s+/gu, " ").normalize();
+    const foldedTerm = searchKey("$2::text");
+    const width = tabPicker ? 240 : 180;
+    const { rows } = await this.pool.query(
+      `SELECT p.id,p.title,p.icon,p.space_id,p.field_id,
+        ${tabPicker ? "p.updated_at,f.opened_at," : ""}
+        (CASE WHEN start_at>1 THEN '…' ELSE '' END) ||
+        substring(body FROM start_at FOR ${width}) ||
+        (CASE WHEN char_length(body)>=start_at+${width} THEN '…' ELSE '' END) snippet
+      FROM pages p JOIN page_documents d ON d.page_id=p.id
+      ${tabPicker ? "LEFT JOIN page_preferences f ON f.page_id=p.id AND f.user_id=$1" : ""}
+      CROSS JOIN LATERAL (
+        SELECT regexp_replace(normalize(
+          CASE WHEN d.revision=0 THEN p.initial_markdown ELSE d.search_text END
+        ), '[[:space:]]+', ' ', 'g') body
+      ) source
+      CROSS JOIN LATERAL (SELECT strpos(${searchKey("body")}, ${foldedTerm}) at) hit
+      CROSS JOIN LATERAL (SELECT greatest(1,hit.at-30) start_at) excerpt
+      WHERE p.archived_at IS NULL
+        ${tabPicker ? "AND p.kind<>'record' AND ($3::uuid IS NULL OR p.field_id=$3)" : ""}
+        AND (hit.at>0 OR strpos(${searchKey("normalize(p.title)")}, ${foldedTerm})>0)
+        AND (EXISTS(SELECT 1 FROM space_members m WHERE m.space_id=p.space_id AND m.user_id=$1)
+          OR EXISTS(SELECT 1 FROM page_grants g WHERE g.page_id=p.id AND g.user_id=$1))
+      ORDER BY ${tabPicker ? "COALESCE(f.opened_at,p.updated_at)" : "p.updated_at"} DESC,p.id
+      LIMIT 60`,
+      tabPicker ? [user.id, term, fieldId || null] : [user.id, term],
+    );
     const visible = [];
     for (const row of rows) {
       try {

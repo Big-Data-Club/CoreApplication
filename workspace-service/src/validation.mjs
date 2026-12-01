@@ -78,7 +78,7 @@ const libraryRule = z
 export const libraryQuery = z
   .object({
     tab: z
-      .enum(["all", "recent", "favorites", "shared", "private"])
+      .enum(["all", "recent", "favorites", "shared", "private", "unfiled"])
       .default("recent"),
     q: z.string().trim().max(200).default(""),
     sort: z
