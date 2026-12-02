@@ -24,7 +24,7 @@ def test_catalog_matches_operator_capabilities_and_separates_protocols():
     for m in models:
         cfg = m["config"]
         chat = cfg["capabilities"]["completion_chat"]
-        supported = chat or m["model_name"] in ("voxtral-mini-tts-3-0", "voxtral-mini-tts-3")
+        supported = chat or cfg["capabilities"]["ocr"] or m["model_name"] in ("voxtral-mini-tts-3-0", "voxtral-mini-tts-3")
         assert m["enabled"] == supported
         assert cfg["catalog_only"] == (not supported)
         if any(cfg["capabilities"][flag] for flag in (
@@ -74,6 +74,27 @@ async def test_catalog_only_model_cannot_be_bound_to_chat():
 
 
 @pytest.mark.asyncio
+async def test_legacy_ocr_catalog_is_activated_once_then_preserves_admin_disable():
+    rows = [SimpleNamespace(id=index, **spec) for index, spec in enumerate(catalog_models(), 1)]
+    old = next(row for row in rows if row.model_name == "mistral-ocr-latest")
+    old.enabled = False
+    old.config = {**old.config, "catalog_only": True}
+    del old.config["ocr_integration_version"]
+    async def update(identifier, **changes):
+        assert identifier == old.id
+        for name, value in changes.items():
+            setattr(old, name, value)
+    registry = SimpleNamespace(get_provider_by_code=AsyncMock(return_value=SimpleNamespace(id=8)),
+        list_models=AsyncMock(return_value=rows), update_model=AsyncMock(side_effect=update), upsert_model=AsyncMock())
+    await bootstrap_mistral(registry)
+    assert old.enabled and not old.config["catalog_only"]
+    old.enabled = False
+    await bootstrap_mistral(registry)
+    assert not old.enabled
+    registry.update_model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_mistral_promoted_once_without_replacing_fallbacks_or_admin_settings():
     models = [SimpleNamespace(id=i, **spec) for i, spec in enumerate(catalog_models(), 1) if spec["enabled"]]
     by_name = {model.model_name: model for model in models}
@@ -112,6 +133,7 @@ async def test_mistral_promoted_once_without_replacing_fallbacks_or_admin_settin
     assert min(chains["agent_react"], key=lambda b: b.priority).model.model_name == "mistral-large-latest"
     assert min(chains["vlm_describe"], key=lambda b: b.priority).model.supports_vision
     assert min(chains["text_to_speech"], key=lambda b: b.priority).model.model_name == "voxtral-mini-tts-3-0"
+    assert min(chains["document_ocr"], key=lambda b: b.priority).model.model_name == "mistral-ocr-latest"
     assert (flash.max_tokens, flash.temperature, flash.json_mode) == (2000, 0.2, True)
     assert fallback.pinned  # Bootstrap must not silently revoke an explicit Pin.
     writes = registry.upsert_binding.await_count

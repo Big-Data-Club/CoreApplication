@@ -27,6 +27,7 @@ from app.core.llm_gateway.key_pool import KeyPool, get_key_pool
 from app.core.llm_gateway.registry import ModelRegistry, get_registry
 from app.core.llm_gateway.types import (
     ALL_TASK_CODES,
+    TASK_DOCUMENT_OCR,
     TASK_FORMAT_LAB, TASK_CREATE_LAB, TASK_CREATE_LAB_TESTCASE, TASK_EDIT_TESTCASE, TASK_CREATE_LAB_GENERATOR,
     ApiKey,
     ChatRequest,

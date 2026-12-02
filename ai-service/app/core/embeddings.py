@@ -85,6 +85,17 @@ def _embed_sync(texts: list[str]) -> list[list[float]]:
         return [v.tolist() for v in vecs]
 
 
+def _validate_passages_sync(texts: list[str]) -> None:
+    """SentenceTransformer otherwise truncates oversized evidence silently."""
+    with _model_lock:
+        model = get_embed_model()
+        for start in range(0, len(texts), 32):
+            tokens = model.tokenizer(texts[start:start + 32], truncation=False,
+                                     padding=False, add_special_tokens=True)["input_ids"]
+            if any(len(ids) > model.max_seq_length for ids in tokens):
+                raise ValueError("Source passage exceeds embedding token budget; split the atomic table/code block before indexing")
+
+
 async def _run_in_thread(fn, *args):
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(None, fn, *args)
@@ -120,6 +131,7 @@ async def create_passage_embedding(text: str) -> list[float]:
     from app.core.cache import embedding_cache
 
     clean = _apply_prefix(text.replace("\n", " ").strip() or " ", "passage")
+    await _run_in_thread(_validate_passages_sync, [clean])
 
     cached = await embedding_cache.get(clean)
     if cached is not None:
@@ -158,11 +170,14 @@ async def create_passage_embeddings_batch(texts: list[str]) -> list[list[float]]
     """
     Batch passage embeddings with cache.
     """
+    if not texts:
+        return []
     from app.core.cache import embedding_cache
 
     cleans = [
         _apply_prefix(t.replace("\n", " ").strip() or " ", "passage") for t in texts
     ]
+    await _run_in_thread(_validate_passages_sync, cleans)
     cached = await embedding_cache.get_batch(cleans)
 
     miss_indices = [i for i, c in enumerate(cached) if c is None]

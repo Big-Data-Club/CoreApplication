@@ -7,7 +7,7 @@ Neither operation creates keys or makes paid calls.
 from __future__ import annotations
 
 from app.core.llm_gateway.registry import ModelRegistry
-from app.core.llm_gateway.types import ALL_TASK_CODES, TASK_JEV_DECISION, TASK_TEXT_TO_SPEECH
+from app.core.llm_gateway.types import ALL_TASK_CODES, TASK_DOCUMENT_OCR, TASK_JEV_DECISION, TASK_TEXT_TO_SPEECH
 
 _FLAGS = (
     "completion_chat function_calling reasoning completion_fim fine_tuning vision ocr "
@@ -78,15 +78,17 @@ def catalog_models():
             family, protocol, label, inputs, outputs = "embedding", "mistral_embedding", "Text → Vector", ["text"], ["embedding"]
         for name in names:
             speech = name in _TTS_MODELS
+            ocr = protocol == "mistral_ocr"
             yield dict(
                 model_name=name, display_name=f"{name} · {label}", family=family,
                 context_window=context, supports_json=chat,
                 supports_tools=capabilities["function_calling"],
                 supports_vision=capabilities["vision"], supports_streaming=chat,
-                default_max_tokens=8192 if chat else 1, enabled=chat or speech,
+                default_max_tokens=8192 if chat else 1, enabled=chat or speech or ocr,
                 config={
                     **(_TTS_CONFIG if speech else {}),
-                    "api_protocol": protocol, "catalog_only": not (chat or speech),
+                    **({"ocr_integration_version": 1, "billing_unit": "page"} if ocr else {}),
+                    "api_protocol": protocol, "catalog_only": not (chat or speech or ocr),
                     "input_modalities": inputs, "output_modalities": outputs,
                     "capabilities": capabilities, "aliases": [alias for alias in names if alias != name],
                     "catalog_source": "operator:/v1/models:2026-11-19",
@@ -106,6 +108,12 @@ async def bootstrap_mistral(registry: ModelRegistry) -> int:
     for spec in specs:
         if spec["model_name"] not in existing:
             await registry.upsert_model(provider_id=provider.id, **spec)
+        elif spec["config"]["api_protocol"] == "mistral_ocr":
+            model = existing[spec["model_name"]]
+            if model.config.get("catalog_only") and not model.config.get("ocr_integration_version"):
+                await registry.update_model(model.id, enabled=True, config={
+                    **model.config, "catalog_only": False, "ocr_integration_version": 1, "billing_unit": "page",
+                })
         elif spec["model_name"] in _TTS_MODELS:
             model = existing[spec["model_name"]]
             if model.config.get("catalog_only") and not model.config.get("speech_integration_version"):
@@ -122,8 +130,9 @@ async def bootstrap_mistral(registry: ModelRegistry) -> int:
 
 
 # Routing policy, not a claim about measured latency or quality. Use only
-# chat-capable Mistral models; specialized protocols retain their own bindings.
+# chat-capable Mistral models for chat; OCR and speech have dedicated tasks.
 _MISTRAL_TASK_MODELS = {
+    TASK_DOCUMENT_OCR: "mistral-ocr-latest",
     TASK_TEXT_TO_SPEECH: "voxtral-mini-tts-3-0",
     **dict.fromkeys(("agent_router", "language_detect", "clarification"), "ministral-3b-2512"),
     "agent_flash": "ministral-8b-2512",

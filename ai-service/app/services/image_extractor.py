@@ -34,6 +34,7 @@ class ExtractedImage:
     height: Optional[int] = None
     mime_type: str = "image/png"
     placeholder: str = field(default="")  # Token used inside the Markdown
+    source_name: str = ""                # Office package part; avoid ordinal image guesses
 
 
 def _placeholder_token(idx: int) -> str:
@@ -88,8 +89,6 @@ async def extract_pdf_images(
             for page_idx in range(len(doc)):
                 page = doc[page_idx]
                 xrefs = page.get_images(full=True)
-                if not xrefs:
-                    continue
 
                 page_text = ""
                 try:
@@ -97,24 +96,34 @@ async def extract_pdf_images(
                 except Exception:
                     pass
 
-                for ord_idx, info in enumerate(xrefs[:max_per_page]):
+                kept = 0
+                for ord_idx, info in enumerate(xrefs):
                     xref = info[0]
                     try:
+                        if info[2] * info[3] > 16_000_000:
+                            raise ValueError("PDF image exceeds preprocessing pixel budget")
                         pix = pymupdf.Pixmap(doc, xref)
                         if pix.width < min_dimension or pix.height < min_dimension:
                             pix = None
                             continue
+                        kept += 1
+                        if kept > max_per_page:
+                            raise ValueError("PDF figure budget exceeded; split the document before indexing")
 
                         # Convert CMYK / weird colourspace to RGB before PNG export
                         if pix.colorspace and pix.colorspace.n >= 4:
                             pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
 
                         img_bytes = pix.tobytes("png")
+                        if len(img_bytes) > 10 * 1024 * 1024:
+                            raise ValueError("PDF image exceeds VLM input byte budget")
                         width, height = pix.width, pix.height
                         pix = None
                     except Exception as exc:
+                        if isinstance(exc, ValueError):
+                            raise
                         logger.warning("PDF image extract failed xref=%s: %s", xref, exc)
-                        continue
+                        raise ValueError("PDF image extraction did not complete") from exc
 
                     caption = _nearest_caption(page_text, page_idx + 1, ord_idx + 1)
                     raw_images.append(_RawImage(
@@ -125,6 +134,32 @@ async def extract_pdf_images(
                         height=height,
                         caption=caption,
                     ))
+                    if sum(len(image.img_bytes) for image in raw_images) > 32 * 1024 * 1024:
+                        raise ValueError("PDF images exceed document memory budget; split the document")
+                # Diagrams drawn as PDF paths have no embedded image xref.
+                # Render meaningful drawing clusters, excluding table grids.
+                if page.get_drawings():
+                    finder = page.find_tables()
+                    table_boxes = [pymupdf.Rect(table.bbox) for table in finder.tables]
+                    for rect in page.cluster_drawings():
+                        if rect.width < min_dimension or rect.height < min_dimension:
+                            continue
+                        if any((rect & box).get_area() >= rect.get_area() * .8 for box in table_boxes):
+                            continue
+                        kept += 1
+                        if kept > max_per_page:
+                            raise ValueError("PDF figure budget exceeded; split the document before indexing")
+                        crop = (rect + (-16, -16, 16, 16)) & page.rect
+                        pix = page.get_pixmap(clip=crop, dpi=150, alpha=False)
+                        raw_images.append(_RawImage(
+                            img_bytes=pix.tobytes("png"), page_no=page_idx + 1,
+                            ord_idx=kept, width=pix.width, height=pix.height,
+                            caption=page.get_text("text", clip=crop).strip()[:500],
+                        ))
+                        if sum(len(image.img_bytes) for image in raw_images) > 32 * 1024 * 1024:
+                            raise ValueError("PDF images exceed document memory budget; split the document")
+                if len(raw_images) > 128:
+                    raise ValueError("PDF figure budget exceeded; split the document before indexing")
         finally:
             doc.close()
 
@@ -139,7 +174,7 @@ async def extract_pdf_images(
         key = f"{storage_prefix}/p{raw.page_no}-{raw.ord_idx}-{uuid.uuid4().hex[:8]}.png"
         rel_url = await upload_bytes(key, raw.img_bytes, content_type="image/png")
         if not rel_url:
-            continue
+            raise ValueError("PDF figure storage failed; refusing incomplete indexing")
 
         images.append(ExtractedImage(
             key=key,
@@ -199,7 +234,7 @@ async def extract_docx_images(
                 key = f"{storage_prefix}/img-{idx + 1}-{uuid.uuid4().hex[:8]}.{ext}"
                 rel_url = await upload_bytes(key, raw, content_type=mime)
                 if not rel_url:
-                    continue
+                    raise ValueError("Office figure storage failed; refusing incomplete indexing")
 
                 images.append(ExtractedImage(
                     key=key,
@@ -209,9 +244,11 @@ async def extract_docx_images(
                     caption_hint="",
                     mime_type=mime,
                     placeholder=_placeholder_token(len(images)),
+                    source_name=name,
                 ))
     except Exception as exc:
         logger.warning("Office image extract failed: %s", exc)
+        raise ValueError("Office image extraction did not complete") from exc
 
     logger.info("Office image extraction: %d images uploaded", len(images))
     return images
@@ -232,7 +269,7 @@ async def render_pptx_slides(
     in slim Docker images) - the markdown converter still gets the inline
     images, just no whole-slide thumbnails.
     """
-    images = await extract_docx_images(pptx_bytes, storage_prefix)
+    images = await extract_docx_images(pptx_bytes, storage_prefix, min_size_bytes=1)
     return images
 
 

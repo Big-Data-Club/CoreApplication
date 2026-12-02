@@ -302,6 +302,12 @@ class LLMGateway:
         if model.config.get("catalog_only") or model.config.get("api_protocol") == "mistral_speech":
             raise ProviderError("This catalog model requires its dedicated API endpoint", retryable=False)
         adapter_cls = get_adapter_class(model.adapter_type)
+        is_ocr = model.config.get("api_protocol") == "mistral_ocr"
+        if (req.task == "document_ocr") != is_ocr:
+            raise ProviderError("OCR models must be used only with document_ocr", retryable=False)
+        if is_ocr:
+            from app.core.llm_gateway.adapters.mistral_ocr_adapter import MistralOCRAdapter
+            adapter_cls = MistralOCRAdapter
  
         temperature = _resolve(
             req.temperature, binding.temperature, model.default_temperature,
@@ -433,7 +439,7 @@ class LLMGateway:
             has_tool_calls = _has_tool_calls(raw)
             valid_tool_response = bool(prepared_req.extra.get("tools")) and has_tool_calls
 
-            if not (content or "").strip() and not valid_tool_response:
+            if not (content or "").strip() and not valid_tool_response and req.task != "document_ocr":
                 elapsed = int((time.monotonic() - start) * 1000)
                 choices = _get_field(raw, "choices")
                 first_choice = choices[0] if (choices and isinstance(choices, (list, tuple)) and len(choices) > 0) else None
@@ -504,7 +510,7 @@ class LLMGateway:
         _context_retry: bool = False,
     ) -> AsyncIterator[tuple[Optional[str], Optional[Usage], Any]]:
         model = binding.model
-        if model.config.get("catalog_only") or model.config.get("api_protocol") == "mistral_speech":
+        if req.task == "document_ocr" or model.config.get("catalog_only") or model.config.get("api_protocol") in {"mistral_speech", "mistral_ocr"}:
             raise ProviderError("This catalog model requires its dedicated API endpoint", retryable=False)
         adapter_cls = get_adapter_class(model.adapter_type)
 

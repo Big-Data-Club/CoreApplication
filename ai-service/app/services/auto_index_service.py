@@ -583,7 +583,7 @@ class AutoIndexService:
 
             async def image_describer(image_url: str, alt_text: str) -> str:
                 url_to_use = await self._get_vlm_ready_url(image_url)
-                return await describe_image_url(url_to_use, language=language, alt_text=alt_text)
+                return await describe_image_url(url_to_use, language=language, alt_text=alt_text, require_description=True)
 
             structured_chunks = await chunker.chunk_async(
                 markdown_text=text_content, image_describer=image_describer
@@ -771,7 +771,7 @@ class AutoIndexService:
 
             async def image_describer_with_minio(url: str, alt_text: str) -> str:
                 url_to_use = await self._get_vlm_ready_url(url)
-                return await describe_image_url(url_to_use, language=language, alt_text=alt_text)
+                return await describe_image_url(url_to_use, language=language, alt_text=alt_text, require_description=True)
 
             chunks   = await chunker.chunk_async(text, image_describer=image_describer_with_minio)
             raw_text = "\n\n".join(c.text for c in chunks)
@@ -804,9 +804,9 @@ class AutoIndexService:
                     language=language_guess,
                 )
             except Exception as exc:
-                logger.error("Unified Markdown convert failed (%s): %s - falling back",
+                logger.error("Structured document preprocessing failed (%s): %s",
                              file_type, exc, exc_info=True)
-                converted = None
+                raise ValueError("Document preprocessing failed; refusing lossy text fallback") from exc
 
             if converted and converted.markdown.strip():
                 language = detect_language(converted.markdown[:3000])
@@ -816,7 +816,7 @@ class AutoIndexService:
 
                 async def image_describer(image_url: str, alt_text: str) -> str:
                     url_to_use = await self._get_vlm_ready_url(image_url)
-                    return await describe_image_url(url_to_use, language=language, alt_text=alt_text)
+                    return await describe_image_url(url_to_use, language=language, alt_text=alt_text, require_description=True)
 
                 chunks = await chunker.chunk_async(
                     markdown_text=converted.markdown,
@@ -825,6 +825,7 @@ class AutoIndexService:
                 if chunks:
                     raw_text = "\n\n".join(c.text for c in chunks)
                     return raw_text, chunks
+            raise ValueError("Document preprocessing produced no usable evidence")
 
         # ── Fallback: legacy synchronous chunkers ──────────────────────
         # Triggered when the unified Markdown path produces nothing
@@ -879,7 +880,7 @@ class AutoIndexService:
         from app.services.chunker import MarkdownChunker
         quality_chunks = [
             c for c in structured_chunks
-            if len(c.text.strip()) >= MIN_CHUNK_CONTENT_CHARS
+            if c.block_type != "figure" and len(c.text.strip()) >= MIN_CHUNK_CONTENT_CHARS
             and not MarkdownChunker._is_boilerplate(c.text)
         ]
         skipped = len(structured_chunks) - len(quality_chunks)
@@ -1797,6 +1798,17 @@ class AutoIndexService:
         if not structured_chunks:
             return 0
 
+        source_hash = hashlib.sha256(file_bytes).hexdigest() if file_bytes else None
+        for chunk in structured_chunks:
+            chunk.source_sha256 = source_hash
+        from collections import Counter
+        logger.info("Document preprocessing summary", extra={
+            "content_id": content_id, "preprocessing_version": "structured-v1",
+            "source_sha256": source_hash, "chunks": len(structured_chunks),
+            "block_counts": dict(Counter(chunk.block_type for chunk in structured_chunks)),
+            "pages": len({chunk.page_number for chunk in structured_chunks if chunk.page_number is not None}),
+        })
+
         chunk_texts       = [c.text for c in structured_chunks]
         chunk_embeddings  = await _batch_embed_passages(chunk_texts)
 
@@ -1908,7 +1920,7 @@ class AutoIndexService:
         # Image-only chunks stay unassigned (node_id=NULL) so they don't
         # become standalone concepts — but MIXED text+figure chunks must
         # stay assignable, otherwise micro-lessons lose every figure.
-        if chunk.source_type == "image":
+        if chunk.source_type == "image" or chunk.block_type == "figure":
             return True
         text = (chunk.text or "").strip()
         if not text:
@@ -2121,6 +2133,11 @@ class AutoIndexService:
                     "source_type":   chunk.source_type,
                     "language":      chunk.language,
                     "status":        "ready",
+                    "preprocessing_version": "structured-v1",
+                    "block_type": chunk.block_type,
+                    "heading_path": list(chunk.heading_path),
+                    "quality_flags": list(chunk.quality_flags),
+                    "source_sha256": chunk.source_sha256,
                     **({"page_number":    chunk.page_number}    if chunk.page_number    is not None else {}),
                     **({"start_time_sec": chunk.start_time_sec} if chunk.start_time_sec is not None else {}),
                     **({"end_time_sec":   chunk.end_time_sec}   if chunk.end_time_sec   is not None else {}),

@@ -137,6 +137,12 @@ submodule rules, follow [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## 9. Agent retrieval latency and context budgets
 
+Document preprocessing uses page-aware structural blocks and managed native
+OCR. See [the preprocessing ADR](../adr/2026-12-02-structured-document-preprocessing.md)
+for source provenance, `document_ocr` versus `vlm_describe`, resource bounds,
+known layout limits and the distinction between a full parse rebuild and
+embedding-only reindexing. A completed index is not a human accuracy review.
+
 Mentor graph retrieval runs on demand through `search_course_materials` and
 `explain_concept`; the ReAct loop does not run a second full GraphRAG retrieval
 before its first model call. Search embeds/indexes child passages; PostgreSQL

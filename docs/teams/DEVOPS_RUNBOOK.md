@@ -14,6 +14,18 @@
 
 ## 1. Purpose and operating principles
 
+Structured preprocessing: after deploying the matching AI image, bootstrap adds
+Gateway task `document_ocr` using `mistral-ocr-latest` and activates old OCR catalog
+entries once. Reuse the existing encrypted Mistral key; no parser-specific secret
+is required. `DOCUMENT_OCR_MODE=auto` uses selective OCR; `mistral` uses native
+OCR for every nonblank PDF page (maximum 60 OCR pages/document). Image explanation
+remains on `vlm_describe`. Preserve later admin edits and confirm active bindings
+before indexing. VLM/OCR failures now fail the job rather than publish placeholders.
+No database migration is needed. Start with a staging/new content ID and verify
+source pages/tables/figures. Read [the preprocessing ADR](../adr/2026-12-02-structured-document-preprocessing.md)
+before bulk rebuild: force auto-index currently deletes old data before enqueue,
+and embedding-only reindex cannot correct previously flattened text.
+
 AI workers explicitly set `AI_DB_MIN_CONNECTIONS=1` with maxima 8 (batch)
 and 4 (memory/interactive). Pool initialization caps an inherited minimum to the
 configured maximum, with a warning; invalid negative/zero bounds are rejected.

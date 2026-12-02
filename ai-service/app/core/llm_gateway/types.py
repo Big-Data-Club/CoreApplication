@@ -24,6 +24,7 @@ TASK_MEMORY_COMPRESS  = "memory_compress"
 TASK_LANGUAGE_DETECT  = "language_detect"
 TASK_NODE_EXTRACT     = "node_extract"
 TASK_VLM_DESCRIBE     = "vlm_describe"      # vision model image description
+TASK_DOCUMENT_OCR     = "document_ocr"      # native OCR endpoint; not chat generation
 TASK_SECTION_OVERVIEW_GEN = "section_overview_gen" # section-level overview generation
 # Builds a reviewed course structure from teacher-supplied materials.  This is
 # deliberately separate from chat: it needs a long-context/map-reduce chain
@@ -48,7 +49,7 @@ ALL_TASK_CODES: tuple[str, ...] = (
     TASK_DIAGNOSIS, TASK_FLASHCARD_GEN,
     TASK_AGENT_REACT, TASK_AGENT_FLASH, TASK_AGENT_ROUTER, TASK_CLARIFICATION,
     TASK_GRAPH_LINK, TASK_MEMORY_COMPRESS, TASK_LANGUAGE_DETECT,
-    TASK_NODE_EXTRACT, TASK_VLM_DESCRIBE, TASK_SECTION_OVERVIEW_GEN,
+    TASK_NODE_EXTRACT, TASK_VLM_DESCRIBE, TASK_DOCUMENT_OCR, TASK_SECTION_OVERVIEW_GEN,
     TASK_COURSE_BLUEPRINT, TASK_CONTENT_STUDIO, TASK_TEXT_TO_SPEECH, TASK_JEV_DECISION,
 )
  

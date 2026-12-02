@@ -2,11 +2,11 @@
 ai-service/app/services/file_to_markdown.py
 
 One canonical pipeline that turns any uploaded artefact (PDF, DOCX,
-PPTX, XLSX, image, YouTube URL) into a *normalised Markdown document*
+PPTX, XLSX, image, text) into a *normalised Markdown document*
 with:
 
   * Real Markdown headings (so MarkdownChunker breadcrumbs work)
-  * Tables in Markdown table syntax (so the table-prefix logic kicks in)
+  * Tables in Markdown/HTML with cell structure preserved
   * Embedded images uploaded to MinIO and inlined as ![alt](url)
   * VLM-based OCR fallback for scanned PDFs (no Tesseract dependency)
 
@@ -56,40 +56,6 @@ _OCR_MAX_PAGES = 60
 # while staying under 4 MB per image.
 _OCR_RENDER_DPI = 200
 
-# A page with fewer "real" characters than this after stripping boilerplate
-# is considered too thin to be its own section and is merged forward.
-_PAGE_MIN_CONTENT_CHARS = 80
-
-# ── Boilerplate patterns stripped from pages before assessing content ────────
-_BOILERPLATE_RES = [
-    re.compile(r'\d+\s+Operating System Concepts.*?©\s*\d{4}', re.IGNORECASE),
-    re.compile(r'Silberschatz,?\s+Galvin\s+and\s+Gagne', re.IGNORECASE),
-    re.compile(r'©\s*\d{4}[^\n]*', re.IGNORECASE),
-    re.compile(r'^\s*\d{1,3}\s*$', re.MULTILINE),        # standalone page numbers
-    re.compile(r'All\s+rights?\s+reserved', re.IGNORECASE),
-    re.compile(r'BK\s+TP\.?HCM', re.IGNORECASE),
-    re.compile(r'Trường Đại học.*?TP\.?\s*HCM', re.IGNORECASE),
-]
-
-
-def _strip_boilerplate(text: str) -> str:
-    """Remove common academic boilerplate from page text."""
-    result = text
-    for pat in _BOILERPLATE_RES:
-        result = pat.sub('', result)
-    # Collapse resulting blank lines
-    result = re.sub(r'\n{3,}', '\n\n', result)
-    return result.strip()
-
-
-def _is_page_thin(page_md: str) -> bool:
-    """Return True if the page lacks substantive educational content."""
-    cleaned = _strip_boilerplate(page_md)
-    # Also strip markdown heading syntax for the count
-    cleaned = re.sub(r'^#{1,6}\s+', '', cleaned, flags=re.MULTILINE)
-    return len(cleaned) < _PAGE_MIN_CONTENT_CHARS
-
-
 @dataclass
 class ConvertedDocument:
     markdown: str
@@ -137,8 +103,7 @@ async def _pdf_to_markdown(
     try:
         import pymupdf
     except ImportError:
-        logger.error("PyMuPDF missing - falling back to plain pypdf extract")
-        return await _pdf_to_markdown_pypdf(pdf_bytes)
+        raise ValueError("PyMuPDF is required for structured PDF preprocessing")
 
     images = await extract_pdf_images(pdf_bytes, storage_prefix)
     images_by_page: dict[int, list[ExtractedImage]] = {}
@@ -159,6 +124,7 @@ async def _pdf_to_markdown(
         page_no: int
         markdown: str
         needs_ocr: bool           # page text too short -> send to VLM
+        ocr_complete: bool = False
 
     def _sync_parse_pages() -> tuple[list[_PageResult], int]:
         try:
@@ -173,9 +139,19 @@ async def _pdf_to_markdown(
             for page_idx in range(total):
                 page = doc[page_idx]
                 page_no = page_idx + 1
-                page_md = _pdf_page_to_markdown(page)
+                from app.services.pdf_layout import TableLayoutNeedsOCR
+                ambiguous_table = False
+                try:
+                    page_md = _pdf_page_to_markdown(page)
+                except TableLayoutNeedsOCR:
+                    page_md = ""
+                    ambiguous_table = True
 
-                needs_ocr = len(page_md.strip()) < _OCR_TEXT_THRESHOLD_CHARS
+                has_visual = bool(page.get_images() or page.get_drawings())
+                corrupt_text = page_md.count("\ufffd") / max(1, len(page_md)) > .02
+                needs_ocr = ambiguous_table or (has_visual and len(page_md.strip()) < _OCR_TEXT_THRESHOLD_CHARS) or corrupt_text
+                if getattr(settings, "document_ocr_mode", "auto") == "mistral" and (page_md.strip() or has_visual):
+                    needs_ocr = True
                 results.append(_PageResult(
                     page_no=page_no,
                     markdown=page_md,
@@ -187,83 +163,50 @@ async def _pdf_to_markdown(
 
     page_results, total_pages = await asyncio.to_thread(_sync_parse_pages)
 
-    # ── Phase 2: async VLM OCR for scanned pages (back on event loop) ──
+    # A preflight cap avoids paying for 60 pages and only then discovering
+    # that a 61st page cannot be processed. Two workers bound rendered images.
+    candidates = [page for page in page_results if page.needs_ocr]
+    if len(candidates) > _OCR_MAX_PAGES:
+        raise ValueError("PDF exceeds 60 OCR pages; split it before indexing")
     ocr_pages = 0
-    ocr_attempts = 0
-    if not settings.vlm_enabled:
-        scanned_pages = sum(1 for pr in page_results if pr.needs_ocr)
-        if scanned_pages:
-            logger.info(
-                "Skipping VLM OCR for %d scanned PDF pages because VLM_ENABLED=false",
-                scanned_pages,
-            )
-    for pr in page_results:
-        # Count attempts, not successful responses.  Otherwise an unavailable
-        # VLM turns a 60-page safety cap into one request per scanned page.
-        if settings.vlm_enabled and pr.needs_ocr and ocr_attempts < _OCR_MAX_PAGES:
-            ocr_attempts += 1
-            ocr_md = await _vlm_ocr_pdf_page_from_bytes(
-                pdf_bytes=pdf_bytes,
-                page_idx=pr.page_no - 1,
-                page_no=pr.page_no,
-                storage_prefix=storage_prefix,
-                language=language,
-            )
-            if ocr_md:
-                pr.markdown = ocr_md
-                ocr_pages += 1
+    pending = iter(candidates)
+    failed = False
 
-    # ── Phase 3: assemble output - skip/merge thin pages ─────────────────
-    # Thin pages (only copyright / page numbers) are merged into the next
-    # substantive page to prevent micro-fragment chunks.
+    async def ocr_worker():
+        nonlocal ocr_pages, failed
+        for page in pending:
+            if failed:
+                return
+            try:
+                markdown = await _vlm_ocr_pdf_page_from_bytes(
+                    pdf_bytes=pdf_bytes, page_idx=page.page_no - 1,
+                    page_no=page.page_no, storage_prefix=storage_prefix, language=language,
+                )
+            except Exception as exc:
+                logger.warning("Page OCR failed", extra={"page": page.page_no, "error_type": type(exc).__name__})
+                failed = True
+                return
+            if markdown is None:
+                failed = True
+                return
+            page.markdown = markdown
+            page.ocr_complete = True
+            ocr_pages += 1
+
+    if settings.vlm_enabled:
+        await asyncio.gather(*(ocr_worker() for _ in range(min(2, len(candidates)))))
+
+    # Never merge source pages: citation page numbers must survive preprocessing.
     out_parts: list[str] = []
-    pending_thin: list[str] = []  # text from thin pages waiting to be merged
-    pending_images: list[ExtractedImage] = []
-
     for pr in page_results:
-        # Collect page images first — even text-empty pages can hold figures
-        # (e.g. image-only scans with VLM disabled). Dropping them here
-        # loses images before thin-page merging ever sees them.
-        page_imgs = images_by_page.get(pr.page_no, [])
-        if not pr.markdown.strip():
-            pending_images.extend(page_imgs)
-            continue
-
-        if _is_page_thin(pr.markdown):
-            # Save thin page content for merging into the next real section
-            stripped = _strip_boilerplate(pr.markdown).strip()
-            if stripped:
-                pending_thin.append(stripped)
-            pending_images.extend(page_imgs)
-            continue
-
-        # This is a substantive page - emit it
-        out_parts.append(f"\n\n## Trang {pr.page_no}\n\n")
-
-        # Prepend any accumulated thin-page text
-        if pending_thin:
-            out_parts.append("\n".join(pending_thin) + "\n\n")
-            pending_thin.clear()
-
+        out_parts.append(f"\n\n<!-- bdc-page:{pr.page_no} -->\n\n## Trang {pr.page_no}\n\n")
+        if pr.needs_ocr and not pr.ocr_complete:
+            raise ValueError(f"PDF page {pr.page_no} has no usable text layer and OCR did not complete")
         out_parts.append(pr.markdown.rstrip())
-
-        # Emit images from this page + any pending thin-page images
-        for img in pending_images + page_imgs:
-            alt = img.caption_hint or f"Hình minh họa trang {pr.page_no}"
+        for img in images_by_page.get(pr.page_no, []):
+            # Alt text is context only; a successful VLM response is still required.
+            alt = re.sub(r"[\[\]\r\n]", " ", img.caption_hint or f"Hình trang {pr.page_no}")
             out_parts.append(f"\n\n![{alt}]({img.url})\n")
-        pending_images.clear()
-
-    # Flush any trailing thin pages (rare - last pages are usually thin).
-    # Pending images must be flushed too, otherwise figures on trailing
-    # copyright/closing pages are silently dropped from the index.
-    if pending_thin or pending_images:
-        if pending_thin:
-            out_parts.append("\n\n" + "\n".join(pending_thin))
-        for img in pending_images:
-            alt = img.caption_hint or "Hình minh họa"
-            out_parts.append(f"\n\n![{alt}]({img.url})\n")
-        pending_images.clear()
-        pending_thin.clear()
 
     return ConvertedDocument(
         markdown="".join(out_parts).strip(),
@@ -280,120 +223,8 @@ def _pdf_page_to_markdown(page) -> str:
     larger blocks become headings (## or ###), normal text becomes
     paragraphs. Keeps inline reading order via blocks=True.
     """
-    try:
-        info = page.get_text("dict")
-    except Exception:
-        return page.get_text("text") or ""
-
-    blocks = info.get("blocks", [])
-    if not blocks:
-        return page.get_text("text") or ""
-
-    sizes: list[float] = []
-    for b in blocks:
-        for line in b.get("lines", []):
-            for span in line.get("spans", []):
-                sz = span.get("size") or 0
-                if sz:
-                    sizes.append(sz)
-    if not sizes:
-        return page.get_text("text") or ""
-
-    body_size = sorted(sizes)[len(sizes) // 2]
-    h2_threshold = body_size * 1.4
-    h3_threshold = body_size * 1.15
-
-    lines_out: list[str] = []
-    for b in blocks:
-        if b.get("type") != 0:
-            continue
-        for line in b.get("lines", []):
-            text_parts: list[str] = []
-            max_size = 0.0
-            for span in line.get("spans", []):
-                t = span.get("text", "")
-                if t:
-                    text_parts.append(t)
-                max_size = max(max_size, span.get("size") or 0)
-            text = " ".join(text_parts).strip()
-            if not text:
-                continue
-            if max_size >= h2_threshold and len(text) < 120:
-                lines_out.append(f"\n### {text}\n")
-            elif max_size >= h3_threshold and len(text) < 140:
-                lines_out.append(f"\n**{text}**\n")
-            else:
-                lines_out.append(text)
-
-    md = "\n".join(lines_out)
-    md = re.sub(r"\n{3,}", "\n\n", md)
-    return md
-
-
-async def _vlm_ocr_pdf_page(
-    page,
-    page_no: int,
-    storage_prefix: str,
-    language: str,
-) -> Optional[str]:
-    """
-    Render the page to PNG and ask the VLM to transcribe it as Markdown.
-    Image bytes are NOT uploaded - they're sent inline to the VLM.
-    """
-    try:
-        import pymupdf
-
-        zoom = _OCR_RENDER_DPI / 72.0
-        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
-        png_bytes = pix.tobytes("png")
-        pix = None
-    except Exception as exc:
-        logger.warning("OCR render failed page=%d: %s", page_no, exc)
-        return None
-
-    try:
-        import base64
-
-        prompt = (
-            "Bạn nhận được ảnh chụp một trang tài liệu học thuật bị scan (không có "
-            "lớp text). Hãy trích xuất TOÀN BỘ nội dung trang dưới dạng Markdown:\n"
-            "- Giữ nguyên các tiêu đề lớn / nhỏ (dùng ##, ###).\n"
-            "- Giữ danh sách (ordered/unordered) đúng định dạng.\n"
-            "- Bảng phải dùng cú pháp bảng Markdown (| col | col |).\n"
-            "- KHÔNG thêm câu mở đầu kiểu 'Đây là nội dung trang…'. Bắt đầu thẳng vào nội dung.\n"
-            "- Nếu trang trống, trả về chuỗi rỗng."
-            if language == "vi"
-            else
-            "You are given a page from a scanned academic document with no text layer. "
-            "Transcribe the full page as Markdown:\n"
-            "- Keep heading hierarchy (##, ###).\n"
-            "- Preserve ordered/unordered lists.\n"
-            "- Tables must use Markdown table syntax.\n"
-            "- Do not add any preamble like 'This page contains…'. Start with the content.\n"
-            "- If the page is blank, return an empty string."
-        )
-
-        b64 = base64.b64encode(png_bytes).decode("utf-8")
-        from app.core.llm import chat_complete
-        from app.core.llm_gateway import TASK_VLM_DESCRIBE
-        content = await chat_complete(
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                        {"type": "text", "text": prompt},
-                    ],
-                },
-            ],
-            temperature=0.0,
-            max_tokens=2048,
-            task=TASK_VLM_DESCRIBE,
-        )
-        return (content or "").strip()
-    except Exception as exc:
-        logger.warning("VLM OCR failed page=%d: %s", page_no, exc)
-        return None
+    from app.services.pdf_layout import page_markdown
+    return page_markdown(page)
 
 
 async def _vlm_ocr_pdf_page_from_bytes(
@@ -404,9 +235,8 @@ async def _vlm_ocr_pdf_page_from_bytes(
     language: str,
 ) -> Optional[str]:
     """
-    Thread-safe variant of _vlm_ocr_pdf_page that re-opens the PDF from
-    raw bytes, renders one page to PNG in a background thread, then sends
-    the image to the VLM asynchronously.
+    Re-opens the PDF from
+    raw bytes, renders one page to PNG in a background thread, then uses the native document_ocr binding (or configured VLM fallback).
     """
     import asyncio
 
@@ -433,15 +263,34 @@ async def _vlm_ocr_pdf_page_from_bytes(
     if not png_bytes:
         return None
 
+    import base64
+    from app.core.llm_gateway import TASK_DOCUMENT_OCR, get_gateway
+    from app.core.llm_gateway.types import ChatRequest
+    from app.core.llm_gateway.errors import LLMGatewayError
+    from app.core.vlm import visual_response_text
+    b64 = base64.b64encode(png_bytes).decode("utf-8")
+    page_content = [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}]
     try:
-        import base64
+        response = await get_gateway().chat(ChatRequest(
+            task=TASK_DOCUMENT_OCR, messages=[{"role": "user", "content": page_content}],
+            temperature=0.0, max_tokens=1,
+        ))
+        logger.info("Document OCR completed", extra={"page": page_no, "model": response.model.model_name})
+        return visual_response_text(response)
+    except LLMGatewayError as exc:
+        logger.warning("Native document OCR unavailable", extra={"page": page_no, "error_type": type(exc).__name__})
+        if getattr(settings, "document_ocr_mode", "auto") == "mistral":
+            return None
+
+    try:
 
         prompt = (
             "Bạn nhận được ảnh chụp một trang tài liệu học thuật bị scan (không có "
             "lớp text). Hãy trích xuất TOÀN BỘ nội dung trang dưới dạng Markdown:\n"
             "- Giữ nguyên các tiêu đề lớn / nhỏ (dùng ##, ###).\n"
             "- Giữ danh sách (ordered/unordered) đúng định dạng.\n"
-            "- Bảng phải dùng cú pháp bảng Markdown (| col | col |).\n"
+            "- Bảng: giữ header, đơn vị và số liệu; ô gộp dùng HTML rowspan/colspan.\n"
+            "- Không bịa giá trị không đọc được; không trộn diễn giải hình vào chữ gốc.\n"
             "- KHÔNG thêm câu mở đầu kiểu 'Đây là nội dung trang…'. Bắt đầu thẳng vào nội dung.\n"
             "- Nếu trang trống, trả về chuỗi rỗng."
             if language == "vi"
@@ -450,15 +299,17 @@ async def _vlm_ocr_pdf_page_from_bytes(
             "Transcribe the full page as Markdown:\n"
             "- Keep heading hierarchy (##, ###).\n"
             "- Preserve ordered/unordered lists.\n"
-            "- Tables must use Markdown table syntax.\n"
+            "- Preserve table headers, units and values; use HTML rowspan/colspan for merged cells.\n"
+            "- Never invent unreadable values. Do not describe a figure as transcribed text.\n"
             "- Do not add any preamble like 'This page contains…'. Start with the content.\n"
             "- If the page is blank, return an empty string."
         )
 
         b64 = base64.b64encode(png_bytes).decode("utf-8")
-        from app.core.llm import chat_complete
-        from app.core.llm_gateway import TASK_VLM_DESCRIBE
-        content = await chat_complete(
+        from app.core.llm_gateway import TASK_VLM_DESCRIBE, get_gateway
+        from app.core.llm_gateway.types import ChatRequest
+        from app.core.vlm import visual_response_text
+        response = await get_gateway().chat(ChatRequest(
             messages=[
                 {
                     "role": "user",
@@ -469,104 +320,27 @@ async def _vlm_ocr_pdf_page_from_bytes(
                 },
             ],
             temperature=0.0,
-            max_tokens=2048,
+            max_tokens=4096,
             task=TASK_VLM_DESCRIBE,
-        )
-        return (content or "").strip()
+        ))
+        content = visual_response_text(response)
+        if content.startswith("```markdown\n") and content.endswith("```"):
+            content = content[len("```markdown\n"):-3].strip()
+        return content
     except Exception as exc:
         logger.warning("VLM OCR failed page=%d: %s", page_no, exc)
         return None
 
 
-async def _pdf_to_markdown_pypdf(pdf_bytes: bytes) -> ConvertedDocument:
-    try:
-        import pypdf
-    except ImportError:
-        return ConvertedDocument(markdown="")
-
-    reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-    parts: list[str] = []
-    for i, page in enumerate(reader.pages):
-        text = (page.extract_text() or "").strip()
-        if text:
-            parts.append(f"\n\n## Trang {i + 1}\n\n{text}")
-    return ConvertedDocument(markdown="".join(parts).strip(), page_count=len(reader.pages))
-
-
 # ── DOCX ──────────────────────────────────────────────────────────────────────
 
 async def _docx_to_markdown(docx_bytes: bytes, storage_prefix: str) -> ConvertedDocument:
-    """
-    Use mammoth to convert .docx -> Markdown. Mammoth preserves heading
-    levels, bold/italic, lists and tables better than python-docx.
-    Images embedded in the document are also extracted to MinIO.
-    """
-    images = await extract_docx_images(docx_bytes, storage_prefix)
-    md = ""
-
-    try:
-        import mammoth
-
-        # Custom image converter: mammoth gives us each image; we already
-        # uploaded them above, so here we just emit a placeholder that the
-        # caller can splice. We rely on key order matching extraction order.
-        seen_idx = {"i": 0}
-        url_pool = [img.url for img in images]
-
-        def _img_handler(image):
-            idx = seen_idx["i"]
-            seen_idx["i"] += 1
-            url = url_pool[idx] if idx < len(url_pool) else ""
-            alt = (image.alt_text or "").strip() or f"Hình {idx + 1}"
-            return {"src": url, "alt": alt}
-
-        result = mammoth.convert_to_markdown(
-            io.BytesIO(docx_bytes),
-            convert_image=mammoth.images.img_element(_img_handler),
-        )
-        md = result.value or ""
-    except ImportError:
-        logger.warning("mammoth not installed - using python-docx fallback")
-        md = _docx_to_markdown_fallback(docx_bytes)
-    except Exception as exc:
-        logger.error("mammoth conversion failed: %s - falling back", exc, exc_info=True)
-        md = _docx_to_markdown_fallback(docx_bytes)
-
-    return ConvertedDocument(markdown=md.strip(), images=images)
-
-
-def _docx_to_markdown_fallback(docx_bytes: bytes) -> str:
-    try:
-        from docx import Document
-    except ImportError:
-        return ""
-    doc = Document(io.BytesIO(docx_bytes))
-    out: list[str] = []
-    for para in doc.paragraphs:
-        text = para.text.strip()
-        if not text:
-            continue
-        style = (para.style.name or "").lower() if para.style else ""
-        if "heading 1" in style:
-            out.append(f"\n# {text}\n")
-        elif "heading 2" in style:
-            out.append(f"\n## {text}\n")
-        elif "heading 3" in style:
-            out.append(f"\n### {text}\n")
-        else:
-            out.append(text)
-    for table in doc.tables:
-        rows = []
-        for row in table.rows:
-            cells = [c.text.strip().replace("|", "\\|") for c in row.cells]
-            rows.append("| " + " | ".join(cells) + " |")
-        if len(rows) >= 1:
-            cols = len(table.rows[0].cells)
-            out.append("\n" + rows[0])
-            out.append("|" + "|".join(["---"] * cols) + "|")
-            for r in rows[1:]:
-                out.append(r)
-    return "\n".join(out)
+    """Preserve native Word paragraph/table order, merges and image relationships."""
+    import asyncio
+    from app.services.office_structure import docx_markdown
+    images = await extract_docx_images(docx_bytes, storage_prefix, min_size_bytes=1)
+    md = await asyncio.to_thread(docx_markdown, docx_bytes, images)
+    return ConvertedDocument(markdown=md, images=images)
 
 
 # ── PPTX ──────────────────────────────────────────────────────────────────────
@@ -576,88 +350,41 @@ async def _pptx_to_markdown(pptx_bytes: bytes, storage_prefix: str, language: st
     Convert each slide to a `## Slide N: <title>` section. Inline images
     embedded in the deck are extracted to MinIO.
     """
+    import asyncio
+    from app.services.office_structure import pptx_markdown
     images = await render_pptx_slides(pptx_bytes, storage_prefix)
-    parts: list[str] = []
-    try:
-        from pptx import Presentation
-
-        prs = Presentation(io.BytesIO(pptx_bytes))
-        for i, slide in enumerate(prs.slides):
-            slide_no = i + 1
-            title = _pptx_slide_title(slide) or f"Slide {slide_no}"
-            parts.append(f"\n\n## Slide {slide_no}: {title}\n")
-
-            body_lines: list[str] = []
-            for shape in slide.shapes:
-                if not hasattr(shape, "text"):
-                    continue
-                txt = (shape.text or "").strip()
-                if not txt or txt == title:
-                    continue
-                for line in txt.splitlines():
-                    line = line.strip()
-                    if line:
-                        body_lines.append(f"- {line}")
-            if body_lines:
-                parts.append("\n".join(body_lines))
-
-            if slide.has_notes_slide:
-                notes = (slide.notes_slide.notes_text_frame.text or "").strip()
-                if notes:
-                    parts.append(f"\n\n> **Ghi chú giảng viên:** {notes}\n")
-    except Exception as exc:
-        logger.error("PPTX -> Markdown failed: %s", exc, exc_info=True)
-
-    md = "\n".join(parts).strip()
-    if images and "![" not in md:
-        # Append image gallery at the end so they're not lost - the splitter
-        # LLM can attach them to the right lesson based on caption_hint.
-        md += "\n\n## Hình ảnh đính kèm\n"
-        for img in images:
-            md += f"\n![Hình {img.order_in_page}]({img.url})\n"
+    md = await asyncio.to_thread(pptx_markdown, pptx_bytes, images)
     return ConvertedDocument(markdown=md, images=images)
-
-
-def _pptx_slide_title(slide) -> str:
-    try:
-        if slide.shapes.title and slide.shapes.title.text:
-            return slide.shapes.title.text.strip().splitlines()[0][:120]
-    except Exception:
-        pass
-    return ""
 
 
 # ── XLSX ──────────────────────────────────────────────────────────────────────
 
 async def _xlsx_to_markdown(xlsx_bytes: bytes) -> ConvertedDocument:
-    """Each sheet -> its own `## Sheet: <name>` section with a real Markdown table."""
-    parts: list[str] = []
-    try:
+    """Keep all accepted rows; never advertise a silently truncated sheet as indexed."""
+    import asyncio
+    def convert():
         import openpyxl
-
-        wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=True, read_only=True)
-        for sheet in wb.worksheets:
-            parts.append(f"\n\n## Sheet: {sheet.title}\n")
-            rows = list(sheet.iter_rows(values_only=True))
-            rows = [r for r in rows if any(c is not None and str(c).strip() != "" for c in r)]
-            if not rows:
-                continue
-            header = rows[0]
-            cols = len(header)
-            header_cells = [_clean_cell(c) for c in header]
-            parts.append("| " + " | ".join(header_cells) + " |")
-            parts.append("|" + "|".join(["---"] * cols) + "|")
-            for r in rows[1: 1 + 1000]:  # cap each sheet at 1k data rows
-                cells = [_clean_cell(c) for c in r]
-                while len(cells) < cols:
-                    cells.append("")
-                parts.append("| " + " | ".join(cells[:cols]) + " |")
-            if len(rows) > 1001:
-                parts.append(f"\n_…đã rút gọn còn 1000/{len(rows) - 1} dòng dữ liệu_\n")
-    except Exception as exc:
-        logger.error("XLSX -> Markdown failed: %s", exc, exc_info=True)
-
-    return ConvertedDocument(markdown="\n".join(parts).strip())
+        from itertools import islice
+        parts = []
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False, read_only=True)
+        try:
+            for sheet in wb.worksheets:
+                parts.append(f"\n\n## Sheet: {sheet.title}\n")
+                nonempty = (row for row in sheet.iter_rows(values_only=True)
+                            if any(value is not None and str(value).strip() for value in row))
+                rows = list(islice(nonempty, 1002))
+                if len(rows) > 1001:
+                    raise ValueError("Spreadsheet exceeds 1000 data rows per sheet; split it before indexing")
+                if not rows:
+                    continue
+                cols = len(rows[0])
+                line = lambda row: "| " + " | ".join(_clean_cell(value) for value in row) + " |"
+                parts.extend([line(rows[0]), line(["---"] * cols)])
+                parts.extend(line(row) for row in rows[1:])
+        finally:
+            wb.close()
+        return ConvertedDocument(markdown="\n".join(parts).strip())
+    return await asyncio.to_thread(convert)
 
 
 def _clean_cell(value) -> str:

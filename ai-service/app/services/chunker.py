@@ -25,6 +25,10 @@ class DocumentChunk:
     start_time_sec: int | None = None
     end_time_sec: int | None = None
     language: str = "vi"
+    block_type: str = "text"
+    heading_path: tuple[str, ...] = ()
+    quality_flags: tuple[str, ...] = ()
+    source_sha256: str | None = None
 
 
 def sanitize_text(text: str) -> str:
@@ -397,34 +401,13 @@ def format_timestamp(seconds: int) -> str:
     return f"{m:02d}:{s:02d}"
 
 class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
-    """
-    Semantic chunker for Markdown text (TEXT content type).
+    """Heading/page-aware prose, atomic code/figures, row-based table windows.
 
-    Pipeline (async path):
-      1. Protect code blocks (replaced with placeholders during processing)
-      2. Replace image references with VLM descriptions (async, concurrent)
-      3. Add semantic context prefix to tables
-      4. Split at heading boundaries, building heading breadcrumbs
-      5. Sub-chunk oversized sections at paragraph / sentence boundaries
-      6. Restore code blocks
- 
-    Sync path (chunk_bytes): images replaced with alt text only - suitable
-    for Celery workers that don't have an async event loop.
+    Images require successful asynchronous descriptions. Sync text processing
+    accepts text/tables/code only. Generated figure text remains separately typed.
     """
- 
-    # ── Regex patterns ────────────────────────────────────────────────────────
- 
     _RE_IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)[^)]*\)")
-    _RE_HEADING = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
-    _RE_TABLE_BLOCK = re.compile(
-        r"(\|[^\n]+\|\n)(\|[-:| ]+\|\n)((?:\|[^\n]+\|\n)*)",
-        re.MULTILINE,
-    )
-    _RE_CODE_BLOCK = re.compile(r"```([^\n]*)\n([\s\S]*?)```", re.MULTILINE)
-    _RE_BLANK_LINES = re.compile(r"\n{3,}")
- 
-    _MIN_CHUNK_LEN = 80
- 
+
     # ── Public interface ──────────────────────────────────────────────────────
  
     async def chunk_async(
@@ -437,22 +420,13 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
         image_describer(url, alt_text) -> description string.
         """
         text = markdown_text
- 
-        # Step 1: protect code blocks
+        # Fences are preserved by the structure parser, not sentence placeholders.
+        # Image syntax inside code must never initiate network/model calls.
         text, code_blocks = self._extract_code_blocks(text)
- 
-        # Step 2: replace images with VLM descriptions (concurrent)
         text = await self._process_images(text, image_describer)
- 
-        # Step 3: table semantic prefix
-        text = self._add_table_context(text)
- 
-        # Step 4–5: heading-based semantic split
+        for key, value in code_blocks.items():
+            text = text.replace(key, value)
         chunks = self._heading_split(text)
- 
-        # Step 6: restore code blocks inside chunk texts
-        chunks = self._restore_code_blocks(chunks, code_blocks)
- 
         return chunks
  
     def chunk_bytes(self, text_bytes: bytes) -> list:  # list[DocumentChunk]
@@ -463,37 +437,32 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
         text = text_bytes.decode("utf-8", errors="replace")
         text, code_blocks = self._extract_code_blocks(text)
         text = self._replace_images_sync(text)
-        text = self._add_table_context(text)
-        chunks = self._heading_split(text)
-        chunks = self._restore_code_blocks(chunks, code_blocks)
-        return chunks
+        for key, value in code_blocks.items():
+            text = text.replace(key, value)
+        return self._heading_split(text)
  
     # ── Step 1: code block protection ────────────────────────────────────────
  
     def _extract_code_blocks(self, text: str) -> tuple[str, dict[str, str]]:
         """Replace code blocks with placeholders; return (text, placeholder_map)."""
         placeholders: dict[str, str] = {}
- 
-        def _replace(m: re.Match) -> str:
-            lang = m.group(1).strip() or "code"
-            code = m.group(2)
+        output = []
+        lines = iter(text.splitlines(keepends=True))
+        for line in lines:
+            fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+            if not fence:
+                output.append(line)
+                continue
+            body = [line]
+            for current in lines:
+                body.append(current)
+                if re.fullmatch(r"\s*" + re.escape(fence.group(1)[0]) + "{" + str(len(fence.group(1))) + r",}\s*", current):
+                    break
             key = f"\x00CODE_{len(placeholders)}\x00"
-            # Store with a helpful label so it reads naturally in the chunk
-            placeholders[key] = f"[Đoạn code {lang}]:\n```{lang}\n{code}```"
-            return key
- 
-        return self._RE_CODE_BLOCK.sub(_replace, text), placeholders
- 
-    def _restore_code_blocks(self, chunks: list, placeholders: dict[str, str]) -> list:
-        restored = []
-        for chunk in chunks:
-            text = chunk.text
-            for key, value in placeholders.items():
-                text = text.replace(key, value)
-            chunk.text = sanitize_text(text)  # type: ignore[name-defined]
-            restored.append(chunk)
-        return restored
- 
+            placeholders[key] = "".join(body)
+            output.append(key + "\n")
+        return "".join(output), placeholders
+
     # ── Step 2: image processing ──────────────────────────────────────────────
  
     async def _process_images(
@@ -509,63 +478,50 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
         if image_describer is None:
             return self._replace_images_sync(text)
  
-        # Call VLM concurrently for all images
-        tasks = [
-            image_describer(m.group(2), m.group(1))  # (url, alt_text)
-            for m in matches
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        # Deduplicate within the document; a fixed worker pool bounds queued
+        # model work as well as active calls. Code-image syntax is protected.
+        keys = list(dict.fromkeys((m.group(2), m.group(1)) for m in matches))
+        if len(keys) > 128:
+            raise ValueError("Document exceeds 128 image descriptions; split it before indexing")
+        results = {}
+        pending = iter(keys)
+        failed = False
+
+        async def worker():
+            nonlocal failed
+            for url, alt in pending:
+                if failed:
+                    return
+                try:
+                    description = await asyncio.wait_for(image_describer(url, alt), timeout=90)
+                    if not isinstance(description, str) or not description.strip() or description.strip() == alt.strip() or description.startswith("[Hình ảnh"):
+                        raise ValueError("No visual description")
+                    results[(url, alt)] = description
+                except Exception as exc:
+                    results[(url, alt)] = exc
+                    failed = True
+                    return
+
+        await asyncio.gather(*(worker() for _ in range(min(3, len(keys)))))
+        if failed:
+            raise ValueError("Document image description unavailable; retry indexing with a working VLM binding")
  
         # Rebuild text by replacing matches in reverse order (preserve indices)
         result = text
-        for match, desc in zip(reversed(matches), reversed(results)):
+        for match in reversed(matches):
             url = match.group(2)
-            if isinstance(desc, Exception) or not desc:
-                alt = match.group(1) or "hình ảnh"
-                replacement = f"\n[Hình ảnh: {alt}]\n![{alt}]({url})\n"
-            else:
-                replacement = f"\n[Mô tả hình ảnh: {desc}]\n![Hình minh họa]({url})\n"
+            desc = results[(url, match.group(1))]
+            desc = desc.replace("</figure>", "&lt;/figure&gt;")
+            replacement = f'\n\n<figure data-bdc-description="generated">\n[Mô tả hình ảnh: Nội dung do AI tạo, cần đối chiếu hình gốc. {desc}]\n![Hình gốc]({url})\n</figure>\n\n'
             result = result[: match.start()] + replacement + result[match.end() :]
  
         return result
  
     def _replace_images_sync(self, text: str) -> str:
-        """Sync fallback: replace images with alt text."""
-        def _sub(m: re.Match) -> str:
-            alt = m.group(1).strip()
-            url = m.group(2)
-            return f"\n[Hình ảnh: {alt or 'không có mô tả'}]\n![{alt or 'Hình ảnh'}]({url})\n"
- 
-        return self._RE_IMAGE.sub(_sub, text)
- 
-    # ── Step 3: table semantic context ────────────────────────────────────────
- 
-    def _add_table_context(self, text: str) -> str:
-        """
-        Prepend a natural-language header summary to each markdown table.
- 
-        Before:
-          | Tên | Tuổi | Điểm |
-          |-----|------|------|
-          | An  | 20   | 8.5  |
- 
-        After:
-          [Bảng dữ liệu - Các cột: Tên, Tuổi, Điểm]
-          | Tên | Tuổi | Điểm |
-          ...
-        """
-        def _replace(m: re.Match) -> str:
-            header_row = m.group(1)
-            # Parse column names from | col1 | col2 | col3 |
-            cols = [c.strip() for c in header_row.strip().strip("|").split("|") if c.strip()]
-            if cols:
-                summary = f"[Bảng dữ liệu - Các cột: {', '.join(cols)}]\n"
-            else:
-                summary = "[Bảng dữ liệu]\n"
-            return summary + m.group(0)
- 
-        return self._RE_TABLE_BLOCK.sub(_replace, text)
- 
+        if self._RE_IMAGE.search(text):
+            raise ValueError("Document contains images; asynchronous VLM preprocessing is required")
+        return text
+
     # ── Boilerplate detection ──────────────────────────────────────────────────
 
     # Patterns that mark a chunk as boilerplate (copyright, page numbers, etc.)
@@ -588,12 +544,14 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
             return True
         # Strip all boilerplate patterns and see what remains
         cleaned = stripped
+        matched = False
         for pat in cls._BOILERPLATE_RES:
+            matched = matched or bool(pat.search(cleaned))
             cleaned = pat.sub('', cleaned)
         # Remove whitespace/punctuation to count real characters
         cleaned = re.sub(r'[\s\n.,;:!?\-\u2013\u2014()\[\]{}"\'\\]', '', cleaned)
         # If less than 30 chars of real content remain, it's boilerplate
-        return len(cleaned) < 30
+        return matched and len(cleaned) < 30
 
     # ── Steps 4–5: heading-based semantic split ────────────────────────────────
  
@@ -604,71 +562,35 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
         embedding knows which section this passage belongs to even without
         surrounding context.
         """
-        # Normalize blank lines
-        text = self._RE_BLANK_LINES.sub("\n\n", text)
- 
-        # Split text at heading lines, keeping the heading with its section
-        # (?=...) lookahead preserves the heading line in the next split token
-        parts = re.split(r"(?=^#{1,6}\s)", text, flags=re.MULTILINE)
- 
+        from app.services.structured_markdown import markdown_blocks, pack_prose, table_segments
+
         chunks = []
-        chunk_idx = 0
-        heading_stack: list[tuple[int, str]] = []  # [(level, title), ...]
- 
-        for part in parts:
-            if not part.strip():
-                continue
- 
-            # Extract leading heading (if any)
-            heading_match = self._RE_HEADING.match(part.strip())
-            if heading_match:
-                level = len(heading_match.group(1))
-                title = heading_match.group(2).strip()
-                # Pop headings of equal or deeper level
-                heading_stack = [(l, t) for l, t in heading_stack if l < level]
-                heading_stack.append((level, title))
- 
-                # Body text = everything after the first heading line
-                lines = part.split("\n", 1)
-                body = lines[1].strip() if len(lines) > 1 else ""
+        source_blocks = (block for block in markdown_blocks(text)
+                         if block.kind != "text" or not self._is_boilerplate(block.text))
+        for block in pack_prose(source_blocks, self.chunk_size):
+            prefix = "[" + " > ".join(block.headings) + "]\n" if block.headings else ""
+            if block.kind == "table":
+                parts = table_segments(block.text, max(1, self.chunk_size - len(prefix)))
+            elif block.kind in ("code", "figure"):
+                parts = [block.text]
             else:
-                body = part.strip()
- 
-            if not body:
-                continue
- 
-            # Build breadcrumb
-            breadcrumb = " > ".join(t for _, t in heading_stack)
-            prefix = f"[{breadcrumb}]\n" if breadcrumb else ""
- 
-            # Combine prefix + body
-            full_text = prefix + body
- 
-            # Sub-chunk if section is too large
-            sub_texts = self._split_text(full_text)
-            for sub in sub_texts:
-                sub = sanitize_text(sub.strip())  # type: ignore[name-defined]
-                if len(sub) < self._MIN_CHUNK_LEN:
+                if self._is_boilerplate(block.text):
                     continue
-                # Skip boilerplate-only chunks
-                if self._is_boilerplate(sub):
+                parts = self._split_text(block.text)
+            for part in parts:
+                part = sanitize_text(part.strip())
+                if not part:
                     continue
- 
-                # Each sub-chunk still carries the breadcrumb if it was stripped
-                if prefix and not sub.startswith("["):
-                    sub = prefix.rstrip("\n") + "\n" + sub
- 
-                chunks.append(
-                    DocumentChunk(  # type: ignore[name-defined]
-                        text=sub,
-                        index=chunk_idx,
-                        source_type="document",
-                        page_number=None,
-                        language=detect_language(sub),  # type: ignore[name-defined]
-                    )
-                )
-                chunk_idx += 1
- 
+                flags = ("ai_generated_description",) if block.kind == "figure" else ()
+                if len(prefix) + len(part) > self.chunk_size and block.kind != "text":
+                    flags += ("oversized_atomic_block",)
+                chunks.append(DocumentChunk(
+                    text=prefix + part, index=len(chunks), source_type="document",
+                    page_number=block.page, language=detect_language(part),
+                    block_type=block.kind, heading_path=block.headings,
+                    quality_flags=flags,
+                ))
+
         return chunks
  
  
@@ -695,28 +617,23 @@ class ImageChunker:
         from app.core.vlm import describe_image_bytes
  
         description = await describe_image_bytes(image_bytes, language=language, mime_type=mime_type)
+        if not description or description.startswith("[Hình ảnh"):
+            raise ValueError("Image evidence has not been described; refusing placeholder indexing")
  
         return [
             DocumentChunk(  # type: ignore[name-defined]
-                text=description,
+                text=f"[Mô tả hình ảnh do AI tạo; đối chiếu hình gốc]\n{description}",
                 index=0,
                 source_type="document",
                 page_number=1,
+                block_type="figure",
+                quality_flags=("ai_generated_description",),
                 language=detect_language(description),  # type: ignore[name-defined]
             )
         ]
  
     def chunk_bytes(self, image_bytes: bytes) -> list:  # list[DocumentChunk]
-        """Sync fallback - used by Celery. Returns placeholder."""
-        return [
-            DocumentChunk(  # type: ignore[name-defined]
-                text="[Hình ảnh chưa được mô tả - cần chạy lại pipeline với VLM]",
-                index=0,
-                source_type="document",
-                page_number=1,
-                language="vi",
-            )
-        ]
+        raise ValueError("Image indexing requires asynchronous VLM preprocessing")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -803,8 +720,7 @@ def build_hierarchical_chunks(
         elif breadcrumb and cur_breadcrumb and breadcrumb != cur_breadcrumb \
                 and cur_chars > parent_max_chars // 3:
             new_parent = True
-        elif page is not None and cur_page is not None and page != cur_page \
-                and cur_chars > parent_max_chars // 2:
+        elif page is not None and cur_page is not None and page != cur_page:
             new_parent = True
 
         if new_parent:
