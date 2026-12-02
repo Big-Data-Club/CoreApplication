@@ -41,7 +41,9 @@ description. A successful vector write is not evidence that extraction was corre
   alone cannot become graph concepts. Placeholder/alt text is not success.
 - Reject explicit VLM output truncation and missing required OCR/figure work.
   Do not silently fall back to legacy flattened Office/PDF extraction.
-- Bound figure descriptions to three workers, 90 seconds/call; stop scheduling
+- Bound figure descriptions using `VLM_CONCURRENCY` (default one per process),
+  `VLM_IMAGE_TIMEOUT_SECONDS` (default 180 seconds including queue/download/model);
+  stop scheduling
   after a failure. Process PDFs a page at a time and upload before advancing,
   rather than buffering all figure bytes. Count displayed/deduplicated image
   references, not the PDF resource dictionary. A page exceeding six crops or

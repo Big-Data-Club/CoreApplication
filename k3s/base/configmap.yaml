@@ -124,6 +124,8 @@ data:
   USE_RERANKER: "true"
   # Extract visual evidence through the managed vlm_describe Gateway binding.
   VLM_ENABLED: "true"
+  VLM_CONCURRENCY: "1"
+  VLM_IMAGE_TIMEOUT_SECONDS: "180"
   # Neo4j is currently unreachable from the cluster. It is a derived graph,
   # not the source of truth for document indexing, so keep it disabled until
   # connectivity is restored.

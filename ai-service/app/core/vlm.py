@@ -25,7 +25,7 @@ _MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB safety limit
 # download + base64 encoding as well as the VLM request: a slide deck can have
 # many high-resolution images and starting all downloads at once can OOM the
 # worker before the old request-only limiter is reached.
-_VLM_SEMAPHORE = asyncio.Semaphore(3)
+_VLM_SEMAPHORE = asyncio.Semaphore(settings.vlm_concurrency)
 
 # Rate-limit retry config
 _VLM_MAX_RETRIES = 3
@@ -92,6 +92,7 @@ async def describe_image_url(
     if cache_key in _vlm_cache:
         return _vlm_cache[cache_key]
 
+    stage = "download"
     try:
         async with _VLM_SEMAPHORE:
             image_b64, mime_type = await _fetch_image_base64(image_url)
@@ -104,6 +105,7 @@ async def describe_image_url(
             if content_key in _vlm_cache:
                 return _vlm_cache[content_key]
 
+            stage = "gateway"
             description = await _call_vlm(image_b64, mime_type, language)
             if description:
                 _store_cache(cache_key, description)
@@ -112,6 +114,10 @@ async def describe_image_url(
                 return description
     except Exception as exc:
         logger.warning("VLM failed for url=%s: %s", image_url[:60], exc)
+        if require_description:
+            # Preserve a useful stage/type without exposing signed URLs or
+            # provider response bodies in the propagated indexing traceback.
+            raise ValueError(f"Image evidence failed at {stage} ({type(exc).__name__})") from None
 
     if require_description:
         raise ValueError("Image evidence could not be described")
@@ -157,27 +163,45 @@ async def _fetch_image_base64(url: str) -> tuple[Optional[str], str]:
     Fetch image from URL, return (base64_string, mime_type).
     Returns (None, '') on failure.
     """
-    try:
-        headers = {"X-API-Secret": settings.ai_service_secret}
-        async with httpx.AsyncClient(
-            timeout=30.0,
-            follow_redirects=True,
-            limits=httpx.Limits(max_connections=10),
-            headers=headers,
-        ) as client:
-            response = await client.get(url)
-            if response.status_code == 200:
-                content_type = response.headers.get("content-type", "image/jpeg").split(";")[0]
-                # Guard size
-                if len(response.content) > _MAX_IMAGE_BYTES:
-                    logger.warning("Image at %s is too large (%d bytes)", url[:60], len(response.content))
-                    return None, ""
-                b64 = base64.b64encode(response.content).decode("utf-8")
-                return b64, content_type
-            else:
-                logger.warning("Image fetch failed status=%d url=%s", response.status_code, url[:60])
-    except Exception as exc:
-        logger.warning("Failed to fetch image %s: %s", url[:60], exc)
+    # Internal credentials belong only to the LMS origin, never an R2 signed
+    # URL or an external image host. Do not forward them across redirects.
+    target, internal = httpx.URL(url), httpx.URL(settings.lms_service_url)
+    same_origin = (target.scheme, target.host, target.port) == (internal.scheme, internal.host, internal.port)
+    headers = {"X-API-Secret": settings.ai_service_secret} if same_origin else {}
+    async with httpx.AsyncClient(
+        timeout=12.0, follow_redirects=not bool(headers), trust_env=False,
+        limits=httpx.Limits(max_connections=2), headers=headers,
+    ) as client:
+        for attempt in range(3):
+            retry_delay = 1 + attempt
+            try:
+                async with client.stream("GET", url) as response:
+                    if response.status_code == 200:
+                        content_type = response.headers.get("content-type", "image/jpeg").split(";")[0]
+                        data = bytearray()
+                        async for block in response.aiter_bytes(chunk_size=64 * 1024):
+                            data.extend(block)
+                            if len(data) > _MAX_IMAGE_BYTES:
+                                logger.warning("Image exceeds download byte limit")
+                                return None, ""
+                        if not data:
+                            return None, ""
+                        return base64.b64encode(data).decode("ascii"), content_type
+                    retryable = response.status_code in {408, 429, 500, 502, 503, 504}
+                    logger.warning("Image fetch failed", extra={"status_code": response.status_code, "attempt": attempt + 1})
+                    if not retryable:
+                        return None, ""
+                    if response.status_code in {429, 503} and response.headers.get("retry-after"):
+                        try:
+                            retry_delay = max(retry_delay, float(response.headers["retry-after"]))
+                        except ValueError:
+                            return None, ""
+                        if retry_delay > 30:
+                            return None, ""
+            except httpx.TransportError as exc:
+                logger.warning("Image download transport failure", extra={"error_type": type(exc).__name__, "attempt": attempt + 1})
+            if attempt < 2:
+                await asyncio.sleep(retry_delay)
     return None, ""
 
 

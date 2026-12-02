@@ -489,6 +489,8 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
         results = {}
         pending = iter(keys)
         failed = False
+        from app.core.config import get_settings
+        image_settings = get_settings()
 
         async def worker():
             nonlocal failed
@@ -496,7 +498,9 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
                 if failed:
                     return
                 try:
-                    description = await asyncio.wait_for(image_describer(url, alt), timeout=90)
+                    description = await asyncio.wait_for(
+                        image_describer(url, alt), timeout=image_settings.vlm_image_timeout_seconds,
+                    )
                     if not isinstance(description, str) or not description.strip() or description.strip() == alt.strip() or description.startswith("[Hình ảnh"):
                         raise ValueError("No visual description")
                     results[(url, alt)] = description
@@ -505,9 +509,10 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
                     failed = True
                     return
 
-        await asyncio.gather(*(worker() for _ in range(min(3, len(keys)))))
+        await asyncio.gather(*(worker() for _ in range(min(image_settings.vlm_concurrency, len(keys)))))
         if failed:
-            raise ValueError("Document image description unavailable; retry indexing with a working VLM binding")
+            cause = next(result for result in results.values() if isinstance(result, Exception))
+            raise ValueError("Document image description unavailable; see the preceding image failure") from cause
  
         # Rebuild text by replacing matches in reverse order (preserve indices)
         result = text

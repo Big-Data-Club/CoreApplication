@@ -116,6 +116,23 @@ def test_strict_vlm_does_not_return_alt_text_when_disabled(monkeypatch):
         asyncio.run(vlm.describe_image_url("https://example.test/image.png", alt_text="An illustration", require_description=True))
 
 
+def test_index_failure_retains_sanitized_gateway_failure_stage(monkeypatch):
+    from app.core import vlm
+    from app.core.llm_gateway.errors import ContextLengthError
+    monkeypatch.setattr(vlm, "settings", SimpleNamespace(vlm_enabled=True))
+    monkeypatch.setattr(vlm, "_vlm_cache", {})
+    monkeypatch.setattr(vlm, "_fetch_image_base64", AsyncMock(return_value=("fixture-b64", "image/png")))
+    monkeypatch.setattr(vlm, "_call_vlm", AsyncMock(side_effect=ContextLengthError("private provider payload")))
+    async def describe(url, alt):
+        return await vlm.describe_image_url(url, alt_text=alt, require_description=True)
+    with pytest.raises(ValueError, match="description unavailable") as raised:
+        asyncio.run(MarkdownChunker().chunk_async("![chart](https://example.test/figure.png)", describe))
+    cause = raised.value.__cause__
+    assert str(cause) == "Image evidence failed at gateway (ContextLengthError)"
+    assert cause.__suppress_context__
+    assert "private" not in str(cause)
+
+
 def test_indexing_does_not_fall_back_to_flattened_pdf_after_conversion_failure(monkeypatch):
     from app.services.auto_index_service import AutoIndexService
     monkeypatch.setattr("app.services.file_to_markdown.convert_to_markdown", AsyncMock(side_effect=ValueError("OCR failed")))

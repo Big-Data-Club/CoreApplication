@@ -2770,7 +2770,9 @@ class AutoIndexService:
         if path_key.startswith("files/"):
             path_key = path_key[len("files/"):]
 
-        presigned = _get_minio_presigned_url(path_key)
+        # The LMS signing request is synchronous. Running it on the event loop
+        # stalls image downloads, Kafka heartbeats and unrelated indexing jobs.
+        presigned = await asyncio.to_thread(_get_minio_presigned_url, path_key)
         if presigned:
             return presigned
 

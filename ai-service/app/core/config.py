@@ -144,6 +144,8 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 1024
     vlm_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
     vlm_enabled: bool = True
+    vlm_concurrency: int = Field(default=1, ge=1, le=8)
+    vlm_image_timeout_seconds: int = Field(default=180, ge=30, le=600)
     document_ocr_mode: Literal["auto", "mistral"] = "auto"
     embedding_prefix_mode: str = "bge"
 

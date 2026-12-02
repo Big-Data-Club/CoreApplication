@@ -14,6 +14,18 @@
 
 ## 1. Purpose and operating principles
 
+Visual indexing uses `VLM_CONCURRENCY=1` per process and
+`VLM_IMAGE_TIMEOUT_SECONDS=180` by default. Apply the ConfigMap and roll out the
+matching AI image to use the new settings. Image downloads retry temporary
+transport/408/429/5xx failures up to three attempts; 403/404 and oversized inputs
+fail without retry. Long/nonnumeric Retry-After values stop this bounded attempt
+rather than hammering storage. Download retries do not repeat the VLM call.
+Internal signing calls run outside the event loop. Credentials are sent only to
+the configured LMS origin. This is not a distributed RPM limiter or a persistent
+per-page checkpoint: multiple worker replicas still share provider limits, and a
+failed document can repeat preprocessing on retry. For large media, use staging
+content and bounded batches until durable extraction checkpoints are available.
+
 Structured preprocessing: after deploying the matching AI image, bootstrap adds
 Gateway task `document_ocr` using `mistral-ocr-latest` and activates old OCR catalog
 entries once. Reuse the existing encrypted Mistral key; no parser-specific secret
