@@ -21,6 +21,7 @@ def _reference_key(ref: dict) -> str:
         return f"chunk::{ref.get('content_id')}::{ref['chunk_id']}"
     return (
         f"mat::{ref.get('content_id')}::{ref.get('page_number')}"
+        f"::{ref.get('start_time_sec')}::{ref.get('end_time_sec')}"
         f"::{(ref.get('content') or '')[:120]}"
     )
 

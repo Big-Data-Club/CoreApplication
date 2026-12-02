@@ -68,6 +68,15 @@ tokens for native OCR; provider `usage_info` remains in the in-memory response.
 That table is not a complete OCR billing report. No provider calls are made by
 catalog/bootstrap or by the mocked provider tests.
 
+Gateway preflight treats typed `image_url` parts as visual inputs, not base64
+prose. It reserves 4096 estimated context tokens per image and still counts text,
+tool schemas and message metadata. This provider-independent allowance is a
+heuristic, not exact image tokenization or billing; upstream context errors and
+actual usage remain authoritative. Native `document_ocr` does not use chat token
+preflight: its dedicated adapter enforces one inline image, allowed MIME/base64
+and a 10 MiB decoded limit. Key selection, request/rate-limit handling and usage
+logging still run normally. Raising the global text budget is unnecessary.
+
 ## Configuration and rollout
 
 `DOCUMENT_OCR_MODE=auto` (default) uses native PDF layout first, native Mistral

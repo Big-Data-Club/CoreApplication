@@ -7,6 +7,7 @@ Handles bilingual content (VI/EN).
 from __future__ import annotations
 
 import io
+import math
 import asyncio
 import logging
 import re
@@ -298,8 +299,12 @@ class VideoTranscriptChunker:
             if not text:
                 continue
             try:
-                start = max(0.0, float(seg.get("start", 0)))
-                end = max(start, float(seg.get("end", start)))
+                start = float(seg.get("start", 0))
+                end = float(seg.get("end", start))
+                if not math.isfinite(start) or not math.isfinite(end):
+                    continue
+                start = max(0.0, start)
+                end = max(start, end)
             except (TypeError, ValueError):
                 continue
             normalized.append({"text": text, "start": start, "end": end})
@@ -321,7 +326,7 @@ class VideoTranscriptChunker:
                 index=len(chunks),
                 source_type="video",
                 start_time_sec=int(current[0]["start"]),
-                end_time_sec=max(int(current[-1]["end"]), int(current[0]["start"]) + 1),
+                end_time_sec=max(math.ceil(max(part["end"] for part in current)), int(current[0]["start"]) + 1),
                 language=detect_language(text),
             ))
 

@@ -49,6 +49,16 @@ class CitationPromptContractTest(unittest.TestCase):
 
 
 class ReferenceLedgerTest(unittest.TestCase):
+    def test_same_text_at_distinct_video_moments_is_not_deduplicated(self) -> None:
+        ledger = ReferenceLedger()
+        source = {"source_type": "material", "content_id": 7, "content": "Same slide"}
+        first = {**source, "start_time_sec": 0, "end_time_sec": 10}
+        later = {**source, "start_time_sec": 120, "end_time_sec": 130}
+        self.assertEqual(ledger.add(first), 1)
+        self.assertEqual(ledger.add(later), 2)
+        self.assertEqual(ledger.add(first), 1)
+        self.assertEqual(ledger.references[1]["start_time_sec"], 120)
+
     def test_dedup_returns_stable_index(self) -> None:
         led = ReferenceLedger()
         a = led.add({"source_type": "web", "url": "http://x", "title": "t", "content": "c", "relevance_score": 1.0})

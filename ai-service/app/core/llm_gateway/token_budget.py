@@ -18,6 +18,10 @@ from typing import Any, Iterable
 # when an exact tokenizer is not installed in the API process.
 _CHARS_PER_TOKEN = 2.4
 _MESSAGE_OVERHEAD = 12
+# Provider-specific image tokenization varies. Reserve visual context per image
+# instead of tokenizing its transport URL/base64 as prose. This is a preflight
+# allowance, not a billing measurement; upstream usage remains authoritative.
+_IMAGE_TOKEN_ALLOWANCE = 4096
 
 
 def estimate_tokens(value: Any) -> int:
@@ -38,7 +42,24 @@ def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
     Tool messages carry IDs and assistant messages may carry tool calls.  Those
     fields count towards provider limits just as much as plain text does.
     """
-    return sum(estimate_tokens(message) + _MESSAGE_OVERHEAD for message in messages)
+    total = 0
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            total += estimate_tokens(message) + _MESSAGE_OVERHEAD
+            continue
+        normalized = []
+        image_tokens = 0
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                image = part.get("image_url")
+                if isinstance(image, dict) and isinstance(image.get("url"), str):
+                    normalized.append({**part, "image_url": {**image, "url": ""}})
+                    image_tokens += _IMAGE_TOKEN_ALLOWANCE
+                    continue
+            normalized.append(part)
+        total += estimate_tokens({**message, "content": normalized}) + image_tokens + _MESSAGE_OVERHEAD
+    return total
 
 
 def estimate_request_tokens(

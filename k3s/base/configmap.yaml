@@ -122,9 +122,8 @@ data:
   UPLOAD_MAX_SIZE: "104857600"
   USE_QDRANT: "true"
   USE_RERANKER: "true"
-  # No vision model is currently available for the configured provider.
-  # Skip image downloads/VLM retries until a valid vision binding is added.
-  VLM_ENABLED: "false"
+  # Extract visual evidence through the managed vlm_describe Gateway binding.
+  VLM_ENABLED: "true"
   # Neo4j is currently unreachable from the cluster. It is a derived graph,
   # not the source of truth for document indexing, so keep it disabled until
   # connectivity is restored.

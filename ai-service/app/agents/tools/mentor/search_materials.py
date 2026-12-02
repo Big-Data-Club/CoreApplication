@@ -205,6 +205,8 @@ class SearchMaterialsTool(BaseTool):
                     "similarity": round(c.similarity, 3),
                     "source_type": c.source_type,
                     "page_number": c.page_number,
+                    "start_time_sec": c.start_time_sec,
+                    "end_time_sec": c.end_time_sec,
                     "content_id": c.content_id,
                     "node_id": c.node_id,
                     "title": titles.get(c.content_id) or "Tài liệu học tập",

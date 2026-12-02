@@ -135,12 +135,10 @@ class VideoIndexService:
         # Sampling is intentionally bounded.  It captures slides/diagrams while
         # preventing a long lecture from turning into hundreds of VLM calls.
         interval = max(1, settings.video_keyframe_interval_sec)
-        times = list(range(interval, max(interval + 1, int(duration)), interval))
-        if not times:
-            times = [0]
+        times = list(range(0, max(1, math.ceil(duration)), interval))
         if len(times) > settings.video_max_keyframes:
             step = duration / settings.video_max_keyframes
-            times = [int(step * i) for i in range(1, settings.video_max_keyframes + 1)]
+            times = [int(step * i) for i in range(settings.video_max_keyframes)]
         times = sorted(set(min(max(0, second), max(0, int(duration) - 1)) for second in times))
 
         async def describe(second: int) -> DocumentChunk | None:
@@ -158,12 +156,16 @@ class VideoIndexService:
                     return None
                 from app.core.vlm import describe_image_bytes
                 description = await describe_image_bytes(frame_path.read_bytes(), language, "image/jpeg")
-                if not description or "không thể mô tả" in description.lower():
+                if not description or description.startswith("[Hình ảnh") or "không thể mô tả" in description.lower():
                     return None
                 return DocumentChunk(
                     text=f"[Visual evidence at {second // 60:02d}:{second % 60:02d}] {description}",
                     index=0, source_type="video", start_time_sec=second,
-                    end_time_sec=min(int(duration), second + interval), language=language,
+                    # A sampled frame supports this instant, not the entire
+                    # interval until the next sample. Keep generated visual
+                    # evidence searchable without promoting it to graph facts.
+                    end_time_sec=min(math.ceil(duration), second + 1), language=language,
+                    block_type="figure", quality_flags=("model_generated", "sampled_frame"),
                 )
             except Exception as exc:
                 logger.warning("Video keyframe extraction failed at %ss: %s", second, exc)

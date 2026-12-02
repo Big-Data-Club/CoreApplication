@@ -707,6 +707,12 @@ class LLMGateway:
         documents must use a map/reduce workflow so every source is preserved.
         Only unused completion headroom is trimmed.
         """
+        if req.task == "document_ocr":
+            # Native OCR sends one image to /ocr, not a chat prompt. Its
+            # adapter enforces image count, MIME, base64 and decoded byte caps.
+            # The endpoint has no max_tokens parameter; retain key leasing,
+            # rate limiting and provider usage accounting as usual.
+            return 1
         # The provider counts tool schemas and tool metadata too.  Counting
         # only message content let a tool-heavy request pass preflight then
         # fail at Groq with a TPM 413.

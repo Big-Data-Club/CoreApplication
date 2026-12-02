@@ -427,6 +427,15 @@ and removes temporary files. It uses no cookies or authentication bypass; blocke
 audio/captions require an original upload or captions. Audio is normalized to
 16 kHz mono FLAC before transcription.
 
+Video timestamps now propagate through agent references into the authenticated
+source preview. Opening a video citation builds an LMS lesson URL with
+`sourceStart` / `sourceEnd`; the selected lesson's YouTube/Vimeo/native player
+seeks to the start without autoplay. Existing transcript timestamps need no
+migration. Sampled visual descriptions are figure evidence at the sampled instant,
+not evidence for the entire sampling interval or automatic graph concepts.
+The [video retrieval integration review](adr/2026-12-02-video-retrieval-integration.md)
+separates these changes from proposed scene/OCR/multimodal GPU integration.
+
 Node extraction measures the complete prompt against the task's preview budget,
 reserving output and headroom. Oversized batches/chunks split without discarding
 text or changing evidence IDs; a smaller actual model/key can trigger further

@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import unittest
+import copy
 
 
 _PATH = Path(__file__).resolve().parents[1] / "app/core/llm_gateway/token_budget.py"
@@ -14,6 +15,27 @@ _SPEC.loader.exec_module(budget)
 
 
 class TokenBudgetTests(unittest.TestCase):
+    def test_inline_images_are_visual_allowances_not_base64_text(self) -> None:
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": "Describe the figure."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 3_000_000}},
+        ]}]
+        original = copy.deepcopy(messages)
+        tokens = budget.estimate_request_tokens(messages)
+        assert 4096 <= tokens < 4500
+        assert messages == original
+        messages[0]["content"][1]["image_url"]["url"] = "https://example.test/frame.png"
+        assert budget.estimate_request_tokens(messages) == tokens
+
+    def test_multiple_images_and_long_text_still_consume_budget(self) -> None:
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        two_images = [{"role": "user", "content": [image, image]}]
+        assert budget.estimate_request_tokens(two_images) > 8192
+        prose = [{"role": "user", "content": "data:image/png;base64," + "A" * 100_000}]
+        assert budget.estimate_request_tokens(prose) > 40_000
+        with_text = [{"role": "user", "content": [image, {"type": "text", "text": "x" * 30_000}]}]
+        assert budget.estimate_request_tokens(with_text) > 12_000
+
     def test_large_source_is_split_without_losing_characters(self) -> None:
         source = ("Khái niệm quan trọng trong bài học. " * 900) + "KẾT THÚC"
         batches = budget.pack_by_token_budget([source], max_tokens=500)

@@ -35,3 +35,15 @@ def test_video_chunker_ignores_invalid_and_empty_segments():
     assert len(chunks) == 1
     assert chunks[0].start_time_sec == 4
     assert chunks[0].end_time_sec == 5
+
+
+def test_video_timecodes_cover_fractional_and_overlapping_speech():
+    chunks = VideoTranscriptChunker().chunk_whisper_json({"segments": [
+        {"start": 3.2, "end": 10.8, "text": "Long sentence."},
+        {"start": 4.1, "end": 5.2, "text": "Overlapping speaker."},
+        {"start": float("nan"), "end": 7, "text": "Invalid start"},
+        {"start": 7, "end": float("inf"), "text": "Invalid end"},
+    ]})
+    assert len(chunks) == 1
+    assert (chunks[0].start_time_sec, chunks[0].end_time_sec) == (3, 11)
+    assert "Invalid" not in chunks[0].text

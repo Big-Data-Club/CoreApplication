@@ -42,3 +42,24 @@ async def test_transcript_remains_usable_when_optional_visuals_return_nothing(mo
     assert "MPI Scatterv" in text
     assert chunks[0].start_time_sec == 3 and chunks[0].end_time_sec == 10
     assert all(not path.exists() for path in paths)
+
+
+@pytest.mark.asyncio
+async def test_sampled_frames_are_instant_evidence_not_interval_or_graph_facts(monkeypatch, tmp_path):
+    monkeypatch.setattr(video, "settings", SimpleNamespace(
+        video_visual_index_enabled=True, vlm_enabled=True,
+        video_keyframe_interval_sec=90, video_max_keyframes=2,
+    ))
+    def ffmpeg(command, **kwargs):
+        Path(command[-1]).write_bytes(b"x" * 2048)
+    monkeypatch.setattr(video, "_run", ffmpeg)
+    describe = AsyncMock(side_effect=["Visible MPI code", "[Hình ảnh không thể mô tả]"])
+    monkeypatch.setattr("app.core.vlm.describe_image_bytes", describe)
+    chunks = await video.VideoIndexService()._extract_visual_evidence(
+        tmp_path / "video.mp4", 360, "vi", tmp_path,
+    )
+    assert describe.await_count == 2
+    assert len(chunks) == 1
+    assert (chunks[0].start_time_sec, chunks[0].end_time_sec) == (0, 1)
+    assert chunks[0].block_type == "figure"
+    assert "model_generated" in chunks[0].quality_flags

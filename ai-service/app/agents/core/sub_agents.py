@@ -183,6 +183,10 @@ class RetrievalSpecialist:
                         "relevance_score": round(float(getattr(c, "similarity", 0.0) or 0.0), 3),
                         "source_type": "material",
                         "page_number": getattr(c, "page_number", None),
+                        "chunk_id": getattr(c, "chunk_id", None),
+                        "media_type": getattr(c, "source_type", None),
+                        "start_time_sec": getattr(c, "start_time_sec", None),
+                        "end_time_sec": getattr(c, "end_time_sec", None),
                         "content_id": getattr(c, "content_id", None),
                         "node_id": getattr(c, "node_id", None),
                     }

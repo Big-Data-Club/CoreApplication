@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from app.core.llm_gateway.adapters.mistral_ocr_adapter import MistralOCRAdapter
-from app.core.llm_gateway.errors import ProviderError, RateLimitedError
+from app.core.llm_gateway.errors import ContextLengthError, ProviderError, RateLimitedError
 from app.core.llm_gateway.gateway import LLMGateway
 from app.core.llm_gateway.types import ChatRequest, Model, TaskBinding, Usage
 
@@ -78,7 +78,10 @@ def test_gateway_native_ocr_reuses_key_rotation_and_usage_logging():
         gateway._log = AsyncMock()
         adapter = AsyncMock(side_effect=[RateLimitedError("quota", retry_after=120), ("Verified table transcription", Usage(), {"usage_info": {"pages_processed": 1}})])
         with patch.object(MistralOCRAdapter, "chat", adapter):
-            result = await gateway.chat(ChatRequest(task="document_ocr", messages=messages(), max_tokens=1))
+            # Real scanned pages carry megabytes of base64. The native OCR
+            # endpoint must not apply a chat token cap to that transport data.
+            large_page = "data:image/png;base64," + base64.b64encode(b"x" * 2_000_000).decode()
+            result = await gateway.chat(ChatRequest(task="document_ocr", messages=messages(large_page), max_tokens=1))
         assert result.model.model_name == "mistral-ocr-latest" and result.api_key_id == 2
         gateway.key_pool.record_rate_limit.assert_awaited_once()
         assert gateway._log.await_count == 2
@@ -95,3 +98,15 @@ def test_ocr_cannot_be_accidentally_called_as_chat():
             await gateway.chat(ChatRequest(task="chat", messages=messages()))
         gateway.key_pool.lease.assert_not_awaited()
     asyncio.run(run())
+
+
+def test_vision_preflight_accepts_large_inline_image_but_keeps_context_limits():
+    page = "data:image/png;base64," + base64.b64encode(b"x" * 2_000_000).decode()
+    req = ChatRequest(task="vlm_describe", messages=messages(page), max_tokens=1024)
+    assert LLMGateway._fit_completion_budget(req, 6000, 1024) == 1024
+    # Small contexts and multiple images must still fail before provider calls.
+    with pytest.raises(ContextLengthError):
+        LLMGateway._fit_completion_budget(req, 3000, 1024)
+    req.messages[0]["content"] *= 2
+    with pytest.raises(ContextLengthError):
+        LLMGateway._fit_completion_budget(req, 6000, 1024)
