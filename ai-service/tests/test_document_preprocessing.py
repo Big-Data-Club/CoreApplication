@@ -297,3 +297,52 @@ def test_embedding_passages_cannot_be_silently_truncated(monkeypatch):
     with pytest.raises(ValueError, match="embedding token budget"):
         embeddings._validate_passages_sync(["source table exceeds model context"])
     assert all(call["truncation"] is False and call["add_special_tokens"] is True for call in calls)
+
+
+def _picture_pdf(count=7, repeat=False, pages=1):
+    document = pymupdf.open()
+    for _ in range(pages):
+        page = document.new_page()
+        for index in range(count):
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 100, 100))
+            pix.clear_with(40 if repeat else index * 30)
+            x, y = 20 + (index % 3) * 180, 20 + (index // 3) * 180
+            page.insert_image(pymupdf.Rect(x, y, x + 100, y + 100), stream=pix.tobytes("png"))
+    data = document.tobytes()
+    document.close()
+    return data
+
+
+def test_seven_figures_use_a_bounded_page_composite_instead_of_failing(monkeypatch):
+    from app.services import image_extractor
+    upload = AsyncMock(return_value="/files/composite.png")
+    monkeypatch.setattr(image_extractor, "upload_bytes", upload)
+    images = asyncio.run(image_extractor.extract_pdf_images(_picture_pdf(), "test"))
+    assert len(images) == 1
+    assert images[0].page_composite and images[0].page_number == 1
+    assert images[0].width * images[0].height <= 2_510_000
+    assert "Toàn trang 1" in images[0].caption_hint
+    assert upload.await_count == 1
+
+
+def test_repeated_pdf_resource_is_not_counted_as_seven_independent_images(monkeypatch):
+    from app.services import image_extractor
+    monkeypatch.setattr(image_extractor, "upload_bytes", AsyncMock(return_value="/files/figure.png"))
+    images = asyncio.run(image_extractor.extract_pdf_images(_picture_pdf(repeat=True), "test"))
+    assert len(images) == 1 and not images[0].page_composite
+
+
+def test_pdf_more_than_128_pages_keeps_all_figure_page_references(monkeypatch):
+    from app.services import image_extractor
+    upload = AsyncMock(return_value="/files/figure.png")
+    monkeypatch.setattr(image_extractor, "upload_bytes", upload)
+    images = asyncio.run(image_extractor.extract_pdf_images(_picture_pdf(count=1, pages=129), "test"))
+    assert len(images) == upload.await_count == 129
+    assert [image.page_number for image in images] == list(range(1, 130))
+
+
+def test_more_than_128_figures_are_processed_by_the_bounded_description_pool():
+    describe = AsyncMock(return_value="Observed chart axes and labels, with unreadable numbers identified.")
+    source = "\n\n".join(f"![chart](https://example.test/{number}.png)" for number in range(129))
+    chunks = asyncio.run(MarkdownChunker().chunk_async(source, describe))
+    assert len(chunks) == describe.await_count == 129

@@ -34,6 +34,7 @@ class ExtractedImage:
     height: Optional[int] = None
     mime_type: str = "image/png"
     placeholder: str = field(default="")  # Token used inside the Markdown
+    page_composite: bool = False          # Full source page replaces many separate crops
     source_name: str = ""                # Office package part; avoid ordinal image guesses
 
 
@@ -49,95 +50,79 @@ async def extract_pdf_images(
     min_dimension: int = 80,
     max_per_page: int = 6,
 ) -> list[ExtractedImage]:
+    """Extract one page at a time; dense pages use a bounded whole-page image.
+
+    max_per_page is a crop threshold, not a rejection limit. A page composite
+    preserves all visible figures/layout without retaining every source image
+    in RAM or dropping figures after an arbitrary count.
     """
-    Extract images from a PDF using PyMuPDF, uploading each to
-    `<storage_prefix>/p<page>-<n>.<ext>` in MinIO.
+    import asyncio
+    import math
+    import pymupdf
 
-    Tiny icons / decorative slivers (smaller than `min_dimension` on either
-    side) are skipped - they create noise in the lesson Markdown without
-    adding pedagogical value.
+    if max_per_page < 1:
+        raise ValueError("max_per_page must be positive")
 
-    The CPU-heavy PyMuPDF work (page iteration, pixmap extraction, colour
-    space conversion) runs in a background thread via asyncio.to_thread()
-    to avoid blocking the Kafka heartbeat loop.
-    """
-    try:
-        import pymupdf
-    except ImportError:
-        logger.error("PyMuPDF not installed; cannot extract PDF images")
-        return []
-
-    # ── Phase 1: sync extraction in a thread (CPU-bound, event-loop-safe) ──
     @dataclass
-    class _RawImage:
-        img_bytes: bytes
-        page_no: int
-        ord_idx: int
+    class RawImage:
+        data: bytes
+        ordinal: int
         width: int
         height: int
         caption: str
+        composite: bool = False
 
-    def _sync_extract() -> list[_RawImage]:
-        raw_images: list[_RawImage] = []
-        try:
-            doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-        except Exception as exc:
-            logger.error("Cannot open PDF for image extraction: %s", exc)
-            return []
+    class PageCompositeRequired(Exception):
+        pass
 
-        try:
-            for page_idx in range(len(doc)):
-                page = doc[page_idx]
-                xrefs = page.get_images(full=True)
+    def page_count():
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+            return len(document)
 
-                page_text = ""
-                try:
-                    page_text = page.get_text("text") or ""
-                except Exception:
-                    pass
+    def extract_page(index):
+        # PyMuPDF page objects never cross threads. Only one page's image
+        # buffers survive until its uploads finish; no document-wide byte list.
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+            page = document[index]
+            page_text = page.get_text("text") or ""
 
-                kept = 0
-                for ord_idx, info in enumerate(xrefs):
-                    xref = info[0]
-                    try:
-                        if info[2] * info[3] > 16_000_000:
-                            raise ValueError("PDF image exceeds preprocessing pixel budget")
-                        pix = pymupdf.Pixmap(doc, xref)
-                        if pix.width < min_dimension or pix.height < min_dimension:
-                            pix = None
-                            continue
-                        kept += 1
-                        if kept > max_per_page:
-                            raise ValueError("PDF figure budget exceeded; split the document before indexing")
+            def composite():
+                area = page.rect.width * page.rect.height
+                if area <= 0:
+                    raise ValueError("PDF page has invalid dimensions")
+                zoom = min(150 / 72, math.sqrt(2_500_000 / area))
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+                data = pix.tobytes("png")
+                if len(data) > 10 * 1024 * 1024:
+                    raise ValueError("PDF page render exceeds VLM input byte budget")
+                return [RawImage(data, 1, pix.width, pix.height,
+                    f"Toàn trang {index + 1}: các hình và bố cục gốc", True)]
 
-                        # Convert CMYK / weird colourspace to RGB before PNG export
-                        if pix.colorspace and pix.colorspace.n >= 4:
-                            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+            try:
+                crops = []
+                seen = set()
+                # Unlike get_images(), this enumerates displayed images rather
+                # than unused entries inherited from a shared resource dictionary.
+                for info in page.get_image_info(xrefs=True):
+                    xref = info.get("xref", 0)
+                    if xref in seen and xref:
+                        continue
+                    if info["width"] < min_dimension or info["height"] < min_dimension:
+                        continue
+                    seen.add(xref)
+                    if not xref or len(crops) >= max_per_page:
+                        raise PageCompositeRequired()
+                    if info["width"] * info["height"] > 16_000_000:
+                        raise PageCompositeRequired()
+                    pix = pymupdf.Pixmap(document, xref)
+                    if pix.colorspace and pix.colorspace.n >= 4:
+                        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+                    data = pix.tobytes("png")
+                    if len(data) > 10 * 1024 * 1024:
+                        raise PageCompositeRequired()
+                    crops.append(RawImage(data, len(crops) + 1, pix.width, pix.height,
+                        _nearest_caption(page_text, index + 1, len(crops) + 1)))
 
-                        img_bytes = pix.tobytes("png")
-                        if len(img_bytes) > 10 * 1024 * 1024:
-                            raise ValueError("PDF image exceeds VLM input byte budget")
-                        width, height = pix.width, pix.height
-                        pix = None
-                    except Exception as exc:
-                        if isinstance(exc, ValueError):
-                            raise
-                        logger.warning("PDF image extract failed xref=%s: %s", xref, exc)
-                        raise ValueError("PDF image extraction did not complete") from exc
-
-                    caption = _nearest_caption(page_text, page_idx + 1, ord_idx + 1)
-                    raw_images.append(_RawImage(
-                        img_bytes=img_bytes,
-                        page_no=page_idx + 1,
-                        ord_idx=ord_idx + 1,
-                        width=width,
-                        height=height,
-                        caption=caption,
-                    ))
-                    if sum(len(image.img_bytes) for image in raw_images) > 32 * 1024 * 1024:
-                        raise ValueError("PDF images exceed document memory budget; split the document")
-                # Diagrams drawn as PDF paths have no embedded image xref.
-                # Render meaningful drawing clusters, excluding table grids.
                 if page.get_drawings():
                     finder = page.find_tables()
                     table_boxes = [pymupdf.Rect(table.bbox) for table in finder.tables]
@@ -146,49 +131,42 @@ async def extract_pdf_images(
                             continue
                         if any((rect & box).get_area() >= rect.get_area() * .8 for box in table_boxes):
                             continue
-                        kept += 1
-                        if kept > max_per_page:
-                            raise ValueError("PDF figure budget exceeded; split the document before indexing")
+                        if len(crops) >= max_per_page:
+                            raise PageCompositeRequired()
                         crop = (rect + (-16, -16, 16, 16)) & page.rect
+                        if crop.width * crop.height * (150 / 72) ** 2 > 2_500_000:
+                            raise PageCompositeRequired()
                         pix = page.get_pixmap(clip=crop, dpi=150, alpha=False)
-                        raw_images.append(_RawImage(
-                            img_bytes=pix.tobytes("png"), page_no=page_idx + 1,
-                            ord_idx=kept, width=pix.width, height=pix.height,
-                            caption=page.get_text("text", clip=crop).strip()[:500],
-                        ))
-                        if sum(len(image.img_bytes) for image in raw_images) > 32 * 1024 * 1024:
-                            raise ValueError("PDF images exceed document memory budget; split the document")
-                if len(raw_images) > 128:
-                    raise ValueError("PDF figure budget exceeded; split the document before indexing")
-        finally:
-            doc.close()
+                        crops.append(RawImage(pix.tobytes("png"), len(crops) + 1,
+                            pix.width, pix.height, page.get_text("text", clip=crop).strip()[:500]))
+                if sum(len(crop.data) for crop in crops) > 32 * 1024 * 1024:
+                    raise PageCompositeRequired()
+                return crops
+            except PageCompositeRequired:
+                crops.clear()
+                pix = None
+                return composite()
 
-        return raw_images
-
-    import asyncio
-    raw_images = await asyncio.to_thread(_sync_extract)
-
-    # ── Phase 2: async upload to MinIO (I/O-bound, back on event loop) ──
-    images: list[ExtractedImage] = []
-    for raw in raw_images:
-        key = f"{storage_prefix}/p{raw.page_no}-{raw.ord_idx}-{uuid.uuid4().hex[:8]}.png"
-        rel_url = await upload_bytes(key, raw.img_bytes, content_type="image/png")
-        if not rel_url:
-            raise ValueError("PDF figure storage failed; refusing incomplete indexing")
-
-        images.append(ExtractedImage(
-            key=key,
-            url=rel_url,
-            page_number=raw.page_no,
-            order_in_page=raw.ord_idx,
-            caption_hint=raw.caption,
-            width=raw.width,
-            height=raw.height,
-            mime_type="image/png",
-            placeholder=_placeholder_token(len(images)),
-        ))
-
-    logger.info("PDF image extraction: %d images uploaded", len(images))
+    images = []
+    composites = 0
+    count = await asyncio.to_thread(page_count)
+    for index in range(count):
+        raw_images = await asyncio.to_thread(extract_page, index)
+        for raw in raw_images:
+            key = f"{storage_prefix}/p{index + 1}-{raw.ordinal}-{uuid.uuid4().hex[:8]}.png"
+            url = await upload_bytes(key, raw.data, content_type="image/png")
+            if not url:
+                raise ValueError("PDF figure storage failed; refusing incomplete indexing")
+            images.append(ExtractedImage(
+                key=key, url=url, page_number=index + 1, order_in_page=raw.ordinal,
+                caption_hint=raw.caption, width=raw.width, height=raw.height,
+                mime_type="image/png", placeholder=_placeholder_token(len(images)),
+                page_composite=raw.composite,
+            ))
+            composites += int(raw.composite)
+    logger.info("PDF image extraction complete", extra={
+        "pages": count, "images": len(images), "page_composites": composites,
+    })
     return images
 
 

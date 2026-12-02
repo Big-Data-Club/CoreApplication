@@ -481,8 +481,6 @@ class MarkdownChunker(PDFChunker):   # type: ignore[name-defined]
         # Deduplicate within the document; a fixed worker pool bounds queued
         # model work as well as active calls. Code-image syntax is protected.
         keys = list(dict.fromkeys((m.group(2), m.group(1)) for m in matches))
-        if len(keys) > 128:
-            raise ValueError("Document exceeds 128 image descriptions; split it before indexing")
         results = {}
         pending = iter(keys)
         failed = False

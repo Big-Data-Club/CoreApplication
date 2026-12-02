@@ -41,8 +41,13 @@ description. A successful vector write is not evidence that extraction was corre
   alone cannot become graph concepts. Placeholder/alt text is not success.
 - Reject explicit VLM output truncation and missing required OCR/figure work.
   Do not silently fall back to legacy flattened Office/PDF extraction.
-- Bound figure descriptions to three workers, 90 seconds/call, at most 128 unique
-  image/alt pairs; stop scheduling after a failure. Cache includes language and
+- Bound figure descriptions to three workers, 90 seconds/call; stop scheduling
+  after a failure. Process PDFs a page at a time and upload before advancing,
+  rather than buffering all figure bytes. Count displayed/deduplicated image
+  references, not the PDF resource dictionary. A page exceeding six crops or
+  image-size limits uses a whole-page composite capped at 2.5 million pixels.
+  Figure count alone no longer rejects an otherwise valid PDF. Gateway quotas
+  remain authoritative for provider usage. Cache includes language and
   preprocessing version, with full image-content hashes. OCR uses two workers
   with a preflight cap of 60 pages/document. Budget overruns fail before OCR calls.
 
