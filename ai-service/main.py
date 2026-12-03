@@ -145,6 +145,9 @@ async def startup():
 async def shutdown():
     logger.info("Shutting down AI Service", extra={"event": "shutdown"})
 
+    from app.agents.core.chat_execution import shutdown as stop_chat_executions
+    await stop_chat_executions()
+
     from app.core.cache import close_cache
     await close_cache()
 

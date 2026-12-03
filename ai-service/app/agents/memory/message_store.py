@@ -7,11 +7,13 @@ Also supplies bounded, owner-scoped dialogue when Redis expires or is stale.
 """
 import json
 import logging
+from contextvars import ContextVar
 from typing import Optional
 
 from app.core.database import get_ai_conn
 
 logger = logging.getLogger(__name__)
+active_chat_request: ContextVar[str | None] = ContextVar("active_chat_request", default=None)
 
 
 def _custom_json_serializer(obj):
@@ -99,6 +101,8 @@ class MessageStore:
         metadata: Optional[dict] = None
     ) -> Optional[int]:
         """Save a single message to persistent history. Returns the DB id."""
+        if active_chat_request.get():
+            metadata = {**(metadata or {}), "request_id": active_chat_request.get()}
         try:
             async with get_ai_conn() as conn:
                 row = await conn.fetchrow(

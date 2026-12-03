@@ -583,3 +583,12 @@ Validation uses `ai-service/tests/test_quiz_index.py`, optional isolated-Postgre
 `test_quiz_index_postgres.py` (`QUIZ_INDEX_TEST_DSN`), LMS repository integration
 checks (`QUIZ_RESULTS_TEST_DSN`), and frontend `tests/quiz-index.test.cjs`.
 No production load or provider accuracy benchmark is implied by these checks.
+
+### Reconnecting an in-progress AI conversation
+
+Agent chat accepts an optional `request_id` UUID for browser-independent execution.
+The frontend remembers the session, restores history and reattaches to that same
+turn after navigation or network loss. Reconnection reads ordered Redis events;
+it never submits the question again. Only explicit Stop requests cancellation.
+See [the execution contract and limits](adr/0052-browser-independent-agent-chat.md)
+for ownership, retention, deployment order and the API-pod-restart limitation.

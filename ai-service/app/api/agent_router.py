@@ -20,7 +20,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request, Query
+from uuid import UUID
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -83,6 +84,7 @@ class ChatRequest(BaseModel):
     )
     course_id: Optional[int] = None
     session_id: Optional[str] = None
+    request_id: Optional[UUID] = None
     user_id: int = Field(..., gt=0)
     user_context: Optional[UserContext] = None
     active_courses: Optional[list[ActiveCourseHint]] = None
@@ -137,6 +139,21 @@ async def chat_endpoint(
     """
     _verify_secret(x_ai_secret)
 
+    if body.request_id:
+        from app.agents.core import chat_execution
+        if not body.session_id:
+            raise HTTPException(400, "A session is required for a resumable turn")
+        await _owned_session(body.session_id, body.user_id, body.agent_type)
+        payload = body.model_dump(mode="json")
+        async def source():
+            async for event in handle_chat_message(
+                **{key: value for key, value in payload.items() if key not in {"request_id", "active_courses"}},
+                active_courses_hint=payload.get("active_courses"),
+            ):
+                yield event
+        await chat_execution.start(body.user_id, body.session_id, str(body.request_id), payload, source)
+        return _execution_stream(chat_execution.replay(body.user_id, body.session_id, str(body.request_id)))
+
     logger.info(
         "Chat request: user=%d, agent=%s, mode=%s, msg='%s'",
         body.user_id, body.agent_type, body.chat_mode, body.message[:60],
@@ -185,6 +202,50 @@ async def chat_endpoint(
 
 
 # -- Session history ----------------------------------------------------------
+
+async def _owned_session(session_id: str, user_id: int, agent_type: str | None = None):
+    info = await mtm.get_session(session_id)
+    if not info or info["user_id"] != user_id or (agent_type and info["agent_type"] != agent_type):
+        raise HTTPException(404, "Conversation not found")
+
+
+def _execution_stream(source):
+    return StreamingResponse(source, media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
+@router.get("/sessions/{session_id}/turn")
+async def get_chat_execution(session_id: str, user_id: int = Query(..., gt=0),
+                             x_ai_secret: Optional[str] = Header(None, alias="X-AI-Secret")):
+    _verify_secret(x_ai_secret)
+    await _owned_session(session_id, user_id)
+    from app.agents.core import chat_execution
+    return {"turn": await chat_execution.latest(user_id, session_id)}
+
+
+@router.get("/sessions/{session_id}/turn/events")
+async def replay_chat_execution(session_id: str, request_id: UUID, after: int = Query(0, ge=0, le=20000),
+                                user_id: int = Query(..., gt=0),
+                                x_ai_secret: Optional[str] = Header(None, alias="X-AI-Secret")):
+    _verify_secret(x_ai_secret)
+    await _owned_session(session_id, user_id)
+    from app.agents.core import chat_execution
+    await chat_execution.inspect(user_id, session_id, str(request_id))
+    return _execution_stream(chat_execution.replay(user_id, session_id, str(request_id), after))
+
+
+class CancelChatExecution(BaseModel):
+    request_id: UUID
+    user_id: int = Field(..., gt=0)
+
+
+@router.post("/sessions/{session_id}/turn/cancel")
+async def cancel_chat_execution(session_id: str, body: CancelChatExecution,
+                                x_ai_secret: Optional[str] = Header(None, alias="X-AI-Secret")):
+    _verify_secret(x_ai_secret)
+    await _owned_session(session_id, body.user_id)
+    from app.agents.core import chat_execution
+    return await chat_execution.cancel(body.user_id, session_id, str(body.request_id))
 
 @router.get("/sessions")
 async def list_sessions(
