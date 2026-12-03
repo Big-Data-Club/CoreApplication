@@ -1159,9 +1159,17 @@ func (h *AIHandler) TriggerGlobalLinking(c *gin.Context) {
 }
 
 func (h *AIHandler) GetNodeChunks(c *gin.Context) {
+	courseID, err := strconv.ParseInt(c.Param("courseId"), 10, 64)
+	if err != nil || courseID <= 0 {
+		c.JSON(400, dto.NewErrorResponse("bad_request", "Invalid course"))
+		return
+	}
+	if err := h.assertCourseOwner(c, courseID); err != nil {
+		return
+	}
 	nodeID, _ := strconv.ParseInt(c.Param("nodeId"), 10, 64)
 	limit := 50
-	chunks, err := h.aiClient.GetNodeChunks(c.Request.Context(), nodeID, limit)
+	chunks, err := h.aiClient.GetNodeChunks(c.Request.Context(), courseID, nodeID, limit)
 	if err != nil {
 		c.JSON(500, dto.NewErrorResponse("ai_error", err.Error()))
 		return

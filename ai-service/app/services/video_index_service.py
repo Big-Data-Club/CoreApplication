@@ -89,6 +89,11 @@ class VideoIndexService:
             visual_chunks = await self._extract_visual_evidence(
                 video_path, duration, language, tmp_path,
             )
+            logger.info("Video indexing evidence summary", extra={
+                "duration_sec": duration, "transcript_chunks": len(chunks),
+                "visual_chunks": len(visual_chunks), "visual_enabled": settings.video_visual_index_enabled,
+                "vlm_enabled": settings.vlm_enabled,
+            })
             chunks.extend(visual_chunks)
             chunks.sort(key=lambda chunk: (chunk.start_time_sec or 0, chunk.end_time_sec or 0))
             for index, chunk in enumerate(chunks):
@@ -131,6 +136,10 @@ class VideoIndexService:
         self, video_path: Path, duration: float, language: str, tmp_path: Path,
     ) -> list[DocumentChunk]:
         if not settings.video_visual_index_enabled or not settings.vlm_enabled:
+            logger.info("Video visual evidence skipped", extra={"reason": "disabled"})
+            return []
+        if settings.video_max_keyframes <= 0:
+            logger.info("Video visual evidence skipped", extra={"reason": "zero_frame_budget"})
             return []
         # Sampling is intentionally bounded.  It captures slides/diagrams while
         # preventing a long lecture from turning into hundreds of VLM calls.
@@ -172,7 +181,12 @@ class VideoIndexService:
                 return None
 
         results = await asyncio.gather(*(describe(second) for second in times))
-        return [chunk for chunk in results if chunk is not None]
+        extracted = [chunk for chunk in results if chunk is not None]
+        logger.info("Video visual evidence summary", extra={
+            "sampled_frames": len(times), "visual_chunks": len(extracted),
+            "failed_or_empty_frames": len(times) - len(extracted),
+        })
+        return extracted
 
 
 video_index_service = VideoIndexService()

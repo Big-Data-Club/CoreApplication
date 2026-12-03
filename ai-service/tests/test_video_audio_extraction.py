@@ -51,9 +51,11 @@ async def test_sampled_frames_are_instant_evidence_not_interval_or_graph_facts(m
         video_keyframe_interval_sec=90, video_max_keyframes=2,
     ))
     def ffmpeg(command, **kwargs):
-        Path(command[-1]).write_bytes(b"x" * 2048)
+        Path(command[-1]).write_bytes((b"a" if "frame-0." in command[-1] else b"b") * 2048)
     monkeypatch.setattr(video, "_run", ffmpeg)
-    describe = AsyncMock(side_effect=["Visible MPI code", "[Hình ảnh không thể mô tả]"])
+    async def describe_frame(raw, language, mime):
+        return "Visible MPI code" if raw[:1] == b"a" else "[Hình ảnh không thể mô tả]"
+    describe = AsyncMock(side_effect=describe_frame)
     monkeypatch.setattr("app.core.vlm.describe_image_bytes", describe)
     chunks = await video.VideoIndexService()._extract_visual_evidence(
         tmp_path / "video.mp4", 360, "vi", tmp_path,
@@ -63,3 +65,10 @@ async def test_sampled_frames_are_instant_evidence_not_interval_or_graph_facts(m
     assert (chunks[0].start_time_sec, chunks[0].end_time_sec) == (0, 1)
     assert chunks[0].block_type == "figure"
     assert "model_generated" in chunks[0].quality_flags
+
+
+@pytest.mark.asyncio
+async def test_zero_frame_budget_disables_vision_without_division_by_zero(monkeypatch, tmp_path):
+    monkeypatch.setattr(video, "settings", SimpleNamespace(
+        video_visual_index_enabled=True, vlm_enabled=True, video_max_keyframes=0))
+    assert await video.VideoIndexService()._extract_visual_evidence(tmp_path/"video",60,"en",tmp_path) == []

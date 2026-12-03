@@ -12,11 +12,12 @@ from app.services.rag_service import RetrievedChunk
 
 
 @pytest.mark.asyncio
-async def test_course_material_tool_serializes_video_time_zero_and_passage_end(monkeypatch):
+@pytest.mark.parametrize("text", ["The Bellman equation on this slide.", "[Visual evidence at 00:00] Bellman equation shown on the slide."])
+async def test_course_material_tool_serializes_video_time_zero_and_passage_end(monkeypatch, text):
     settings = get_settings().model_copy(update={"graphrag_enabled": False})
     monkeypatch.setattr("app.core.config.get_settings", lambda: settings)
     chunk = RetrievedChunk(
-        chunk_id=101, chunk_text="The Bellman equation on this slide.", similarity=0.8,
+        chunk_id=101, chunk_text=text, similarity=0.8,
         source_type="video", page_number=None, start_time_sec=0, end_time_sec=37,
         content_id=1771, node_id=None, language="en",
     )
@@ -32,6 +33,7 @@ async def test_course_material_tool_serializes_video_time_zero_and_passage_end(m
     assert result.status == "success"
     source = result.model_dump()["data"]["chunks"][0]
     assert source["source_type"] == "video"
+    assert source["text"] == text
     assert (source["start_time_sec"], source["end_time_sec"]) == (0, 37)
     assert (source["content_id"], source["chunk_id"]) == (1771, 101)
     assert source["title"] == "RL lecture"

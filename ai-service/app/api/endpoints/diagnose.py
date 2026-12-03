@@ -10,9 +10,9 @@ GET  /ai/knowledge-nodes/course/{course_id}  - get node tree
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Optional, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Query
 from pydantic import BaseModel
 
 from app.core.config import get_settings
@@ -192,24 +192,36 @@ async def update_node(node_id: int, body: dict, request: Request):
         )
     return {"ok": True}
 
+@nodes_router.get("/course/{course_id}/index-inspection")
+async def inspect_course_index(course_id: int, request: Request,
+    content_id: int | None = Query(None, gt=0),
+    modality: Literal["all", "video_transcript", "video_visual", "document"] = "all",
+    offset: int = Query(0, ge=0, le=1000000), limit: int = Query(50, ge=1, le=100)):
+    _verify_internal(request)
+    from app.services.index_inspection import inspect_index
+    return await inspect_index(course_id, content_id, modality, offset, limit)
+
+
 @nodes_router.get("/{node_id}/chunks")
-async def get_node_chunks(node_id: int, request: Request, limit: int = 50):
+async def get_node_chunks(node_id: int, request: Request, limit: int = Query(50, ge=1, le=100),
+                          course_id: int | None = Query(None, gt=0)):
     _verify_internal(request)
     
     async with get_ai_conn() as conn:
         rows = await conn.fetch(
-            """SELECT id, chunk_text, chunk_index, source_type, 
+            """SELECT id, content_id, course_id, node_id, chunk_text, chunk_index, source_type,
                       page_number, start_time_sec, end_time_sec, language
                FROM document_chunks 
-               WHERE node_id = $1 AND status = 'ready'
+               WHERE node_id = $1 AND status = 'ready' AND ($3::bigint IS NULL OR course_id=$3)
+                 AND COALESCE(chunk_level,'child')='child'
                ORDER BY chunk_index 
                LIMIT $2""",
-            node_id, limit
+            node_id, limit, course_id
         )
         
     return [dict(r) for r in rows]
 
 def _verify_internal(request: Request):
     secret = request.headers.get("X-AI-Secret", "")
-    if secret != settings.ai_service_secret:
+    if not secret or secret != settings.ai_service_secret:
         raise HTTPException(status_code=403, detail="Unauthorized")

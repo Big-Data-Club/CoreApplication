@@ -94,6 +94,9 @@ type DiagnoseResponse struct {
 }
 
 type ChunkItem struct {
+	ContentID    *int64 `json:"content_id"`
+	CourseID     int64  `json:"course_id"`
+	NodeID       *int64 `json:"node_id"`
 	ID           int64  `json:"id"`
 	ChunkText    string `json:"chunk_text"`
 	ChunkIndex   int    `json:"chunk_index"`
@@ -543,9 +546,17 @@ func (c *Client) BatchGetAutoIndexStatus(ctx context.Context, contentIDs []int64
 	return resp, nil
 }
 
-func (c *Client) GetNodeChunks(ctx context.Context, nodeID int64, limit int) ([]ChunkItem, error) {
+func (c *Client) GetNodeChunks(ctx context.Context, courseID, nodeID int64, limit int) ([]ChunkItem, error) {
 	var resp []ChunkItem
-	return resp, c.get(ctx, fmt.Sprintf("/ai/knowledge-nodes/%d/chunks?limit=%d", nodeID, limit), &resp)
+	err := c.get(ctx, fmt.Sprintf("/ai/knowledge-nodes/%d/chunks?limit=%d&course_id=%d", nodeID, limit, courseID), &resp)
+	return resp, err
+}
+
+// InspectCourseIndex returns a bounded inventory owned by the AI service.
+func (c *Client) InspectCourseIndex(ctx context.Context, courseID int64, query string) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	err := c.get(ctx, fmt.Sprintf("/ai/knowledge-nodes/course/%d/index-inspection?%s", courseID, query), &result)
+	return result, err
 }
 
 // KnowledgeGraphNode represents a node in the knowledge graph.

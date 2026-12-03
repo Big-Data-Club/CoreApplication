@@ -824,6 +824,7 @@ func main() {
 					aiHandler.GetReviewStats)
 
 				aiCourses.GET("/knowledge-graph", aiHandler.GetCourseKnowledgeGraph)
+				aiCourses.GET("/index-inspection", aiHandler.InspectCourseIndex)
 
 				// "Compact Graph" - teacher-triggered intelligent node consolidation.
 				aiCourses.GET("/consolidate-graph/preview",

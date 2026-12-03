@@ -592,3 +592,82 @@ turn after navigation or network loss. Reconnection reads ordered Redis events;
 it never submits the question again. Only explicit Stop requests cancellation.
 See [the execution contract and limits](adr/0052-browser-independent-agent-chat.md)
 for ownership, retention, deployment order and the API-pod-restart limitation.
+
+### Inspecting video/document evidence in the knowledge graph
+
+Course knowledge graphs and the admin global graph now offer **Giám sát index**.
+Open it, select or enter a course ID if global, choose indexed content, then filter **Transcript /
+audio**, **VLM · khung hình**, or **Văn bản / tài liệu**. Matching node IDs filter the
+canvas. The inventory also shows unassigned chunks; a zero-node visual result is
+valid and does not mean that visual evidence was discarded. Pages contain 25
+chunks with stable ordering and Previous/Next controls. Only ready child chunks
+are counted, avoiding duplicate parent context windows. The content selector is
+bounded to 1,000 entries and explicitly reports truncation. Content that never
+indexed successfully is absent; existing content index status remains the place
+to diagnose its failure.
+
+Each chunk displays its stored ID, content/node IDs, source type, page or video
+time range, Markdown preview, and expandable exact stored text. **Xem nguồn**
+opens the existing authorized source preview; **Mở tại đoạn video** / **Mở bài học**
+opens a separate tab at the canonical lesson/time/page. Missing legacy content IDs
+cannot produce a source link. The course graph fills its existing 360/480px parent instead of overflowing it
+with an independent viewport height. The chunk scroll area is bounded
+independently of the canvas, so the final chunk remains reachable on narrow screens too. Rendering
+Markdown does not reconstruct tables flattened by an older indexing run.
+
+The read-only endpoint is
+`GET /courses/{courseId}/ai/index-inspection?content_id=...&modality=video_visual&offset=0&limit=25`.
+Only the course creator/admin can inspect raw chunks. The LMS enforces that before
+proxying the bounded allowlisted query to
+`/ai/knowledge-nodes/course/{courseId}/index-inspection`, protected by the internal
+AI secret. Node chunk reads now also check owner/admin and constrain the query to
+the URL's course. No file URLs, provider keys, model calls, vector writes, database
+migration or new worker/topic are involved. Deploy AI service, then LMS, then
+frontend. This inventory counts **PostgreSQL ready records**, not live Qdrant
+health or proof that every ready row has a current vector.
+
+Current video extraction behaviour:
+
+- Uploaded files: local Whisper transcript plus optional sampled frames via
+  gateway task `vlm_describe`. Both become timestamped `source_type=video` chunks.
+  Visual chunks use `[Visual evidence at ...]`, `block_type=figure`, and generated
+  evidence flags in Qdrant. They are normally unassigned to graph nodes by design;
+  they remain available for content/course retrieval. A node-only retrieval scope
+  can exclude them. A small top-k favouring transcript does not establish that no
+  visual chunks exist.
+- YouTube: captions or bounded public audio/Whisper **only**. This path does not
+  extract frames or perform visual OCR. This change does not silently download
+  and process full YouTube videos.
+- Uploaded-video defaults: both visual flags enabled, 90-second sampling with at
+  most 8 frames. This is sparse sampling, not visual coverage of every slide.
+  Disabled flags, zero frame budget, tiny frames or failed VLM descriptions can
+  leave a successful transcript-only index. Worker summaries now log transcript,
+  sampled-frame and successful/failed visual counts; zero frame budget is handled
+  without division by zero.
+- There is no separate native `document_ocr` call for video keyframes. Document
+  OCR/VLM metadata is not persisted as separate columns in the legacy PG chunk
+  table; the inspector therefore labels documents generically rather than
+  claiming an extraction method. Old data is readable without reindexing.
+
+Manual checks on K3s (read-only, no keys printed):
+
+```bash
+kubectl -n default exec deployment/ai-worker -- python -c '
+from app.core.config import get_settings
+s=get_settings()
+for key in ("vlm_enabled", "video_visual_index_enabled", "video_keyframe_interval_sec", "video_max_keyframes"):
+    print(key, getattr(s,key))
+'
+
+kubectl -n default logs deployment/ai-worker --since=2h --tail=10000 |
+  grep -E 'Video indexing evidence summary|Video visual evidence|VLM bytes description failed|Video keyframe extraction failed|Document preprocessing summary'
+```
+
+For a particular video, filter its content ID in the inspector and check visual
+counts, node assignment, exact text and timestamp first. In browser DevTools,
+the `index-inspection` response exposes the same bounded inventory and counts.
+To inspect vectors separately, use the existing internal Qdrant admin tooling:
+filter `course_id`, `content_id`, `source_type=video`, `status=ready`, and
+`block_type=figure`, then inspect payload text/time. The UI does not infer vector
+health from those PostgreSQL counts. No production indexing, paid model requests
+or stress tests run automatically as part of these checks.
