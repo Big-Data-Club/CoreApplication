@@ -723,31 +723,37 @@ class AutoIndexService:
 
     # ─ Step 2: Extract text + chunks ─────────────────────────────────────────
     async def _extract_youtube(self, file_url: str) -> tuple[str, list[DocumentChunk]]:
-        """Fetch YouTube transcript -> VideoTranscriptChunker -> DocumentChunks."""
+        """Merge independently acquired transcript and sampled frames on one timeline."""
         from app.services.youtube_service import youtube_fetcher
-        from app.services.chunker import VideoTranscriptChunker, detect_language
+        from app.services.chunker import VideoTranscriptChunker
 
-        preferred_lang = "vi"
+        language = "vi"
+        segments = []
+        try:
+            result = await youtube_fetcher.fetch(file_url, preferred_language=language)
+            segments = result.get("segments") or []
+            language = result.get("language") or language
+        except Exception as exc:
+            logger.warning("YouTube transcript unavailable; attempting visual evidence", extra={
+                "error_type": type(exc).__name__,
+            })
 
-        result = await youtube_fetcher.fetch(file_url, preferred_language=preferred_lang)
-        segments = result["segments"]
-        language = result["language"]
-
-        if not segments:
-            raise ValueError(f"Empty transcript for YouTube URL: {file_url}")
-
-        chunker = VideoTranscriptChunker(
-            segment_duration_sec=120,
-            overlap_sec=15,
-        )
-        chunks = chunker.chunk_whisper_json({"segments": segments})
-
-        # Gắn language đúng từ transcript
+        chunker = VideoTranscriptChunker(segment_duration_sec=120, overlap_sec=15)
+        chunks = chunker.chunk_whisper_json({"segments": segments}) if segments else []
         for chunk in chunks:
             chunk.language = language
-
-        raw_text = " ".join(seg["text"] for seg in segments)
-        return raw_text, chunks
+        transcript_count = len(chunks)
+        visual_chunks = await youtube_fetcher.fetch_visual_chunks(file_url, language)
+        chunks.extend(visual_chunks)
+        if not chunks:
+            raise ValueError("YouTube has no usable transcript or visual evidence; upload the source video and retry")
+        chunks.sort(key=lambda chunk: (chunk.start_time_sec or 0, chunk.end_time_sec or 0))
+        for index, chunk in enumerate(chunks):
+            chunk.index = index
+        logger.info("YouTube indexing evidence summary", extra={
+            "transcript_chunks": transcript_count, "visual_chunks": len(visual_chunks),
+        })
+        return "\n\n".join(chunk.text for chunk in chunks), chunks
 
     async def _extract_text_and_chunks(
         self,

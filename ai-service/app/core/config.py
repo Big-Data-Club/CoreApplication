@@ -191,6 +191,7 @@ class Settings(BaseSettings):
     video_visual_index_enabled: bool = True
     video_keyframe_interval_sec: int = 90
     video_max_keyframes: int = 8
+    video_youtube_max_height: int = Field(default=720, ge=144, le=1080)
 
     # ── Agent Memory ───────────────────────────────────────────────────────────
     stm_overflow_threshold: int = 3000        # tokens before STM overflow warning

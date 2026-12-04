@@ -145,6 +145,9 @@ async def describe_image_bytes(
 
     try:
         async with _VLM_SEMAPHORE:
+            # Another identical frame may have populated the cache while queued.
+            if cache_key in _vlm_cache:
+                return _vlm_cache[cache_key]
             image_b64 = base64.b64encode(image_bytes).decode("utf-8")
             description = await _call_vlm(image_b64, mime_type, language)
             if description:

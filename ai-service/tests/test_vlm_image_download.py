@@ -93,3 +93,17 @@ def test_long_retry_after_does_not_cause_immediate_retries(monkeypatch):
     monkeypatch.setattr(vlm.httpx, "AsyncClient", lambda **kwargs: client)
     assert asyncio.run(vlm._fetch_image_base64("https://objects.example.test/limited.png")) == (None, "")
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_identical_video_frames_queued_on_vlm_reuse_completed_description(monkeypatch):
+    monkeypatch.setattr(vlm,"_VLM_SEMAPHORE",asyncio.Semaphore(1))
+    monkeypatch.setattr(vlm,"_vlm_cache",{})
+    async def generate(*args):
+        await asyncio.sleep(0)  # Queue other identical frames before caching completes.
+        return "Slide shows visible MPI Scatter code"
+    model=AsyncMock(side_effect=generate)
+    monkeypatch.setattr(vlm,"_call_vlm",model)
+    results=await asyncio.gather(*(vlm.describe_image_bytes(b"identical-frame","en","image/jpeg") for _ in range(8)))
+    assert all(text==results[0] for text in results)
+    model.assert_awaited_once()

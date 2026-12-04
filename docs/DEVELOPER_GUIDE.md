@@ -635,9 +635,19 @@ Current video extraction behaviour:
   they remain available for content/course retrieval. A node-only retrieval scope
   can exclude them. A small top-k favouring transcript does not establish that no
   visual chunks exist.
-- YouTube: captions or bounded public audio/Whisper **only**. This path does not
-  extract frames or perform visual OCR. This change does not silently download
-  and process full YouTube videos.
+- YouTube: captions or bounded public audio/Whisper, plus an independent bounded
+  public video stream for sampled frames. Video-only formats are preferred at
+  most `VIDEO_YOUTUBE_MAX_HEIGHT=720`; known/estimated sizes above the existing
+  byte budget are filtered before download. The downloaded stream is probed again
+  before using the existing `vlm_describe` gateway task. Visual chunks retain the
+  same explicit source marker, figure flags and timestamp contract as uploads.
+  When captions/audio are absent but usable frames exist, indexing can proceed
+  with visual-only evidence and no invented graph concepts. If video is blocked,
+  available transcript remains usable and the worker logs visual absence; it does
+  not label audio as visual evidence. If neither source works, indexing fails.
+  Temporary streams/frames are removed; cancellation signals and joins the
+  downloader thread before removing its directory. No cookies/private-account
+  credentials or remote JavaScript components are supplied to the downloader.
 - Uploaded-video defaults: both visual flags enabled, 90-second sampling with at
   most 8 frames. This is sparse sampling, not visual coverage of every slide.
   Disabled flags, zero frame budget, tiny frames or failed VLM descriptions can
@@ -655,12 +665,12 @@ Manual checks on K3s (read-only, no keys printed):
 kubectl -n default exec deployment/ai-worker -- python -c '
 from app.core.config import get_settings
 s=get_settings()
-for key in ("vlm_enabled", "video_visual_index_enabled", "video_keyframe_interval_sec", "video_max_keyframes"):
+for key in ("vlm_enabled", "video_visual_index_enabled", "video_keyframe_interval_sec", "video_max_keyframes", "video_youtube_max_height"):
     print(key, getattr(s,key))
 '
 
 kubectl -n default logs deployment/ai-worker --since=2h --tail=10000 |
-  grep -E 'Video indexing evidence summary|Video visual evidence|VLM bytes description failed|Video keyframe extraction failed|Document preprocessing summary'
+  grep -E 'YouTube (indexing|visual) evidence|Video indexing evidence summary|Video visual evidence|VLM bytes description failed|Video keyframe extraction failed|Document preprocessing summary'
 ```
 
 For a particular video, filter its content ID in the inspector and check visual
@@ -671,3 +681,20 @@ filter `course_id`, `content_id`, `source_type=video`, `status=ready`, and
 `block_type=figure`, then inspect payload text/time. The UI does not infer vector
 health from those PostgreSQL counts. No production indexing, paid model requests
 or stress tests run automatically as part of these checks.
+
+The YouTube frame flow follows the acquisition pattern in Microsoft's
+[DeepVideoDiscovery video utilities](https://github.com/microsoft/DeepVideoDiscovery/blob/main/dvd/video_utils.py):
+public video download, local frame extraction, then visual captioning. Its
+[frame captioner](https://github.com/microsoft/DeepVideoDiscovery/blob/main/dvd/frame_caption.py)
+batches frames into clips; its [default configuration](https://github.com/microsoft/DeepVideoDiscovery/blob/main/dvd/config.py)
+uses a subtitle-only lite mode. BDC reuses its own bounded extractor/gateway,
+without copying that application's agent runtime or 16-process captioning pool.
+No new task binding, service or database migration is needed. Existing visual
+flags and keyframe limits still apply; repeated identical frames queued on the
+serial VLM path reuse a completed description. This is sparse sampling, not
+guaranteed coverage of every slide. It uses VLM figure/text interpretation, not
+a separate native `document_ocr` call for each frame.
+
+Deploy AI service/worker before the updated monitor copy. Already indexed
+YouTube content must be explicitly reindexed to create visual chunks; bootstrap
+does not reprocess old videos or start paid model calls automatically.
