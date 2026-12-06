@@ -145,6 +145,16 @@ def diagram(scene: Scene, portrait: bool, *, code_page: int | None = None) -> st
         grid = kind in {"network_topology", "process_grid", "architecture", "collective_communication"}
         timeline = kind in {"timeline", "resource_timeline"}
         bw, bh = (230, 112) if portrait else (270, 112)
+        def row_y(index: int, columns: int, preferred_gap: float) -> float:
+            # Reserve space for formulas without shrinking readable nodes.
+            rows = max(1, math.ceil(n / columns))
+            top = 40
+            bottom = height - (100 if scene.visual_spec.equation else 20)
+            step = min(preferred_gap, (bottom - top - bh) / max(1, rows - 1))
+            if rows > 1 and step < bh + 12:
+                raise ValueError("Diagram too dense for this aspect ratio; split nodes across scenes")
+            return top + index * step
+
         if tree:
             # Four portrait leaves require narrow nodes. Give their wrapped
             # labels three readable lines rather than shrinking the font.
@@ -175,12 +185,12 @@ def diagram(scene: Scene, portrait: bool, *, code_page: int | None = None) -> st
             bh = 135 if portrait else 110
             for i,node in enumerate(nodes):
                 row,col = divmod(i,cols)
-                coords[node.id] = (50+col*(bw+30),130+row*(bh+90))
+                coords[node.id] = (50+col*(bw+30),row_y(row, cols, bh+90))
         elif kind in {"queue", "pipeline", "data_path", "flow", "cycle", "auto"}:
             cols = 2 if portrait else 3
             for i, node in enumerate(nodes):
                 row, col = divmod(i, cols)
-                coords[node.id] = (35 + col * (width-70) / cols, 130 + row * (230 if portrait else 260))
+                coords[node.id] = (35 + col * (width-70) / cols, row_y(row, cols, 230 if portrait else 260))
         elif timeline:
             # Keep readable labels and every semantic node. Use one column
             # when it fits, otherwise a numbered two-column reading order.
@@ -202,7 +212,7 @@ def diagram(scene: Scene, portrait: bool, *, code_page: int | None = None) -> st
             cols = 2 if portrait or not grid else 3
             for i, node in enumerate(nodes):
                 row, col = divmod(i, cols)
-                coords[node.id] = (30 + col * width / cols, 130 + row * 240)
+                coords[node.id] = (30 + col * width / cols, row_y(row, cols, 240))
         parts = []
         obstacles = [(x,y,bw,bh) for x,y in coords.values()]
         if timeline:

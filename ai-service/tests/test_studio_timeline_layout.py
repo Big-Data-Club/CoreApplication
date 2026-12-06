@@ -64,3 +64,26 @@ def test_timeline_keeps_twelve_labeled_dependencies_and_equation(aspect):
     svg = ET.fromstring(diagram(scene,aspect=="9:16"))
     assert " ".join(svg.itertext()).count("phụ thuộc") == 12
     assert scene.visual_spec.equation in " ".join(svg.itertext())
+
+
+@pytest.mark.parametrize("aspect", ["16:9", "9:16"])
+@pytest.mark.parametrize("kind", ["comparison", "flow", "architecture", "process_grid"])
+@pytest.mark.parametrize("count", [4, 6])
+@pytest.mark.parametrize("equation", [False, True])
+@pytest.mark.parametrize("edges", ["none", "chain"])
+def test_diagram_rows_fit_without_losing_concepts(aspect, kind, count, equation, edges):
+    plan = timeline_lesson(count, kind=kind, equation=equation, edges=edges)
+    plan.sections[0].title = "Giới hạn của logic mệnh đề"
+    scene = compile_storyboard(plan, {"aspect_ratio": aspect}).scenes[0]
+    before = scene.model_dump()
+    svg = ET.fromstring(diagram(scene, aspect == "9:16"))
+    width, height = (800, 900) if aspect == "9:16" else (1180, 650)
+    rects = [el for el in svg.iter() if "data-node-boundary" in el.attrib]
+    assert len(rects) == count
+    for el in rects:
+        x, y, w, h = (float(el.attrib[k]) for k in ("x", "y", "width", "height"))
+        assert 0 <= x and x + w <= width
+        assert 0 <= y and y + h <= height - (100 if equation else 0)
+    text = " ".join(svg.itertext())
+    assert all(node.label in text for node in scene.visual_spec.nodes)
+    assert scene.model_dump() == before

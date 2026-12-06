@@ -343,9 +343,40 @@ A 403 from the generated audio download does not invalidate the Runway API key.
 The user's flashcard error now includes the failed stage and job ID; retry a
 failed card after configuration/deployment changes to produce a new diagnostic.
 
+Studio scene density (2026-12-06): new scene prompts prefer 2–4 essential
+nodes (portrait limit 3) and at most four edges, with secondary details in
+narration instead of more boxes or scenes. Generic comparison/grid/flow layouts
+fit rows to the canvas and reserve the equation band while preserving node
+labels and font sizes. Existing saved plans retain all nodes; genuinely oversized
+layouts still fail validation. Deploy the AI worker image before retrying render;
+regenerate the scene to apply the simpler authoring prompt. Browser render checks
+remain separate from geometric unit checks.
+
 Studio HTML/PDF layout errors happen before provider synthesis. In particular,
 `No safe space for connector label` is a renderer placement failure, unrelated
 to text-model key warnings. The renderer now searches free canvas bands, reserves
 equation space and wraps labels without reducing font size. True overcrowding
 still fails QA and requires a simpler scene. The Work/Span regression suite
 uses synthetic diagrams; it does not establish that a production audio key works.
+
+
+### Studio background job recovery
+
+Studio planning/render jobs are durable database jobs consumed by the AI worker,
+not tied to the browser HTTP connection after enqueue. Reopening the course Studio
+lists up to 50 owner-scoped projects (active first, then latest updated); an explicit
+project URL takes priority, otherwise the UI resumes the newest active project.
+Completed/failed projects are selectable for review/retry. The new internal
+`GET /ai/studio/projects?course_id=...&user_id=...` requires the existing service
+secret, current course access and server-injected session identity at the BFF.
+No migration or queue contract changes are required. Deploy AI HTTP and frontend
+together; reads do not restart a job. A lost enqueue response triggers discovery
+instead of silently presenting a second job. Initial connection errors provide
+an explicit retry; active-job polling keeps retrying after temporary network loss.
+Saved project/plan recovery does not extend the ten-minute video/audio retention.
+An expired file must be rendered again. Worker failure recovery remains governed
+by existing leases, checkpoints and retry limits; no browser tab must stay open.
+
+Validation: test owner/course isolation and revoked access, URL/menu recovery,
+no duplicate writes during recovery, and network-error propagation. A real browser
+close/reopen with production workers/storage remains a deployment acceptance check.

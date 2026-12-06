@@ -240,6 +240,17 @@ async def create_project(body: CreateProjectRequest,
         raise HTTPException(400, str(e))
 
 
+@router.get("/projects")
+async def list_projects(course_id: int = Query(..., gt=0), user_id: int = Query(..., gt=0),
+                        x_ai_secret: Optional[str] = Header(None)):
+    _verify(x_ai_secret)
+    try:
+        await lms_sources(course_id, user_id, check_only=True)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    return {"projects": await studio_service.list_projects(course_id, user_id)}
+
+
 @router.get("/projects/{project_id}")
 async def get_project(project_id: str, user_id: int = Query(..., gt=0),
                       x_ai_secret: Optional[str] = Header(None)):

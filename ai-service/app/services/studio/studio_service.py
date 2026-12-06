@@ -64,7 +64,8 @@ _SECTION_SYSTEM = (
     "Visual types: matrix_dot_product, matrix_tiling, reduction_tree, broadcast_tree, resource_timeline, queue, "
     "network_topology, process_grid, memory_hierarchy, data_path, comparison, algorithm_tree, pipeline, "
     "code_execution, architecture, collective_communication, flow, timeline. "
-    f"Supply 2–6 nodes and at most {MAX_VISUAL_EDGES} explicit edges for actual dependencies/data movement; do not invent links. "
+    "Prefer 2–4 essential nodes and at most 4 explicit edges for actual dependencies/data movement; do not invent links. "
+    "Use the fewest nodes needed to teach one idea; explain secondary details in narration instead of adding boxes or scenes. "
     "Node label <=40 characters, edge label <=20. Roles: input=blue, output=green, intermediate=amber, warning=red. "
     "Equations must use readable Unicode math, not raw LaTeX commands. No coordinates or HTML. Use one major diagram. animation_steps name ordered semantic actions such as "
     "highlight_row, highlight_column, reduce, broadcast_A, broadcast_B, local_GEMM, reveal_dependency. "
@@ -104,6 +105,16 @@ class StudioService:
                 json.dumps(settings_obj or {}, ensure_ascii=False),
             )
         return await self.get_project(pid, created_by)
+
+    async def list_projects(self, course_id: int, created_by: int) -> list[dict]:
+        async with get_ai_conn() as conn:
+            rows = await conn.fetch(
+                """SELECT id, course_id, kind, title, status, updated_at
+                   FROM studio_projects WHERE course_id=$1 AND created_by=$2
+                   ORDER BY (status IN ('planning', 'generating')) DESC, updated_at DESC
+                   LIMIT 50""", course_id, created_by,
+            )
+        return [{**dict(row), "id": str(row["id"])} for row in rows]
 
     async def get_project(self, project_id: str, created_by: int) -> Optional[dict]:
         async with get_ai_conn() as conn:
@@ -275,7 +286,7 @@ class StudioService:
                             "text_limits": {"title_chars": 60 if aspect_ratio == "9:16" else 100,
                                             "points": 2 if aspect_ratio == "9:16" else 3,
                                             "point_chars": 80 if aspect_ratio == "9:16" else 100,
-                                            "nodes": 4 if aspect_ratio == "9:16" else 6},
+                                            "nodes": 3 if aspect_ratio == "9:16" else 4},
                             "outline": outline,
                             "teaching_narrative": {
                                 "learner_goal": plan.narrative.learner_goal[:300],
