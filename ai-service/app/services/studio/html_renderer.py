@@ -293,7 +293,8 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
     .visual{{flex:{'0 0 76%' if portrait else '1 1 70%'};display:flex;align-items:center}}
     .diagram{{display:block;width:100%;height:100%;overflow:hidden}}
     aside{{flex:1;display:flex;align-items:center}}ul{{list-style:none;margin:0;padding:0;width:100%;overflow:hidden}}
-    li{{font-size:{round((30 if portrait else 32)*scale)}px;line-height:1.4;max-height:{round((92 if portrait else 140)*scale)}px;overflow:hidden;overflow-wrap:anywhere;margin:0 0 {round(20*scale)}px;border-left:4px solid {accent};padding-left:{round(20*scale)}px}}
+    li{{font-size:{round((30 if portrait else 32)*scale)}px;line-height:1.4;overflow:hidden;overflow-wrap:anywhere;margin:0 0 {round(20*scale)}px;border-left:4px solid {accent};padding-left:{round(20*scale)}px}}
+    li:last-child{{margin-bottom:0}}
     footer{{border-top:1px solid #65788C;padding-top:{round(22*scale)}px;display:grid;grid-template-rows:1fr {round(40*scale)}px;gap:{round(12*scale)}px}}
     .caption{{font-size:{round((34 if portrait else 29)*scale)}px;line-height:1.4;max-width:100%;height:100%;overflow:hidden;overflow-wrap:anywhere}}
     .metadata{{font-size:{round(19*scale)}px;line-height:1.4;max-height:{round(35*scale)}px;overflow:hidden;color:#65788C}}
@@ -310,11 +311,41 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
     script = """
     const board=__DATA__;
     window.studioSceneViews=board.scenes.map((scene,index)=>({id:scene.id,codePages:Number(document.querySelector('[data-scene="'+index+'"]').dataset.codePages)}));
+    // Try a bounded set of layouts. Never truncate text or shrink its font.
+    function fitPoints(scene){
+      if(scene.dataset.notesLayout || !scene.getBoundingClientRect().width)return;
+      const main=scene.querySelector('main'),visual=scene.querySelector('.visual');
+      const aside=scene.querySelector('aside'),list=aside.querySelector('ul');
+      const fits=()=>list.scrollHeight<=aside.clientHeight+1 && list.scrollWidth<=aside.clientWidth+1;
+      if(fits()){scene.dataset.notesLayout='normal';return;}
+      if(__PORTRAIT__){
+        const needed=Math.ceil(list.scrollHeight);
+        if(needed<=main.clientHeight*.44){
+          visual.style.flex='1 1 0';aside.style.flex='0 0 '+needed+'px';
+        }
+      }else{
+        visual.style.flex='1 1 58%';aside.style.flex='1 1 42%';
+        if(fits()){scene.dataset.notesLayout='wide-notes';return;}
+        // A horizontal notes row gives each point room without adding scenes.
+        main.style.flexDirection='column';visual.style.flex='1 1 0';aside.style.flex='0 0 auto';
+        list.style.display='grid';list.style.gridTemplateColumns='repeat('+Math.max(1,list.children.length)+',minmax(0,1fr))';
+        list.style.gap='20px';
+        for(const point of list.children)point.style.margin='0';
+        if(list.scrollHeight>main.clientHeight*.4){
+          // Leave a genuinely oversized scene for mandatory QA to reject.
+          main.style.flexDirection='row';visual.style.flex='1 1 58%';aside.style.flex='1 1 42%';
+          list.style.display='';list.style.gridTemplateColumns='';list.style.gap='';
+          for(const point of list.children)point.style.margin='';
+        }
+      }
+      scene.dataset.notesLayout=fits()?'reflowed':'unresolved';
+    }
     window.seekScene=(index,progress=1)=>{
       for(const scene of document.querySelectorAll('[data-scene]')){
         const active=Number(scene.dataset.scene)===index;
         scene.style.display=active?'grid':'none';
         if(!active)continue;
+        fitPoints(scene);
         const codePage=Math.min(Number(scene.dataset.codePages)-1,Math.floor(Math.max(0,progress)*Number(scene.dataset.codePages)));
         scene.querySelectorAll('[data-code-page]').forEach(el=>el.style.display=Number(el.dataset.codePage)===codePage?'inline':'none');
         const count=Number(scene.dataset.steps), stage=Math.min(count-1,Math.floor(Math.max(0,progress)*count));
@@ -344,6 +375,10 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
         const r=el.getBoundingClientRect();
         if(el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)errors.push('overflow: '+el.dataset.safe+': '+el.textContent);
         const scene=el.closest('.scene'),footer=scene.querySelector('footer').getBoundingClientRect(),main=scene.querySelector('main').getBoundingClientRect();
+        if(el.dataset.safe==='point'){
+          const notes=el.closest('aside').getBoundingClientRect();
+          if(r.top<notes.top-1||r.bottom>notes.bottom+1||r.left<notes.left-1||r.right>notes.right+1)errors.push('outside notes: '+el.textContent);
+        }
         if(el.closest('main')&&(r.bottom>main.bottom+1||r.right>main.right+1||r.top<main.top-1||r.left<main.left-1))errors.push('outside content: '+el.textContent);
         if(el.closest('main')&&r.bottom>footer.top)errors.push('caption collision: '+el.textContent);
         if(el.dataset.safe==='edge-label')for(const box of el.closest('svg').querySelectorAll('[data-node-boundary]')){
@@ -358,6 +393,12 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
       }
       return errors;
     };
+    document.fonts.ready.then(()=>{
+      for(const scene of document.querySelectorAll('.scene')){
+        delete scene.dataset.notesLayout;
+        fitPoints(scene);
+      }
+    });
     if(__VIDEO__){window.seekScene(0,0);
       // The exported HTML player follows actual audio.currentTime, not a second clock.
       const audio=new Audio();let index=0,playing=false;
@@ -370,5 +411,5 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
       document.querySelectorAll('[data-progress-bar]').forEach(el=>el.setAttribute('width',el.dataset.maxWidth));
       document.querySelectorAll('[data-scene]').forEach(el=>el.querySelector('.caption').textContent=board.scenes[Number(el.dataset.scene)].key_message);
     }
-    """.replace('__DATA__', data).replace('__VIDEO__', 'true' if video else 'false')
+    """.replace('__DATA__', data).replace('__VIDEO__', 'true' if video else 'false').replace('__PORTRAIT__', 'true' if portrait else 'false')
     return f'<!doctype html><html lang="{v.language}"><head><meta charset="utf-8"><title>{esc(v.title)}</title><style>{css}</style></head><body>{"".join(markup)}<script>{script}</script></body></html>'

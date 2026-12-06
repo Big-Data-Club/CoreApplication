@@ -380,3 +380,24 @@ by existing leases, checkpoints and retry limits; no browser tab must stay open.
 Validation: test owner/course isolation and revoked access, URL/menu recovery,
 no duplicate writes during recovery, and network-error propagation. A real browser
 close/reopen with production workers/storage remains a deployment acceptance check.
+
+
+### Studio point-text overflow recovery
+
+Scene bullet text no longer has a fixed per-item height cap. Before QA, the
+self-contained HTML renderer measures the actual note list and tries a bounded
+layout adjustment: a wider notes column in landscape, additional notes height
+in portrait, or a notes row below the diagram when that fits the reserved space.
+All original bullet text and font sizes are retained. Layout is cached per view
+instead of recalculated during every video frame; PDF, video frames and exported
+HTML use the same adjustment. There are no extra model calls or scene splits.
+QA still rejects content outside the notes region or the scene, and genuinely
+oversized scenes still fail rather than silently clipping text. This recovery is
+specific to bullet layout; diagram, title, caption and connector checks remain.
+
+Deploy the updated AI worker before retrying a failed render. Existing plans
+can be retried without rewriting their text; already exported HTML/PDF/MP4 must
+be rendered again. Real Chromium regression checks cover the reported Vietnamese
+leaf-value sentence with longer companion bullets, landscape 1080p/720p and
+portrait, light/dark themes, PDF output and video seek/QA. These checks use local
+fixtures and do not call paid speech or model APIs.
