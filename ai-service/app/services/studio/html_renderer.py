@@ -301,6 +301,12 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
     .node-label,.edge-label,.cell-label,.equation,.matrix-name{{height:100%;width:100%;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.25;overflow:hidden;overflow-wrap:anywhere;font-size:29px;padding:4px;color:{ink}}}
     .node-label>span,.edge-label>span,.cell-label>span,.equation>span,.matrix-name>span{{display:block;min-width:0;max-width:100%;overflow-wrap:anywhere}}
     .edge-label{{background:var(--panel);font-size:{26 if portrait else 21}px;border-radius:6px}}.cell-label{{font-size:{24 if portrait else 20}px}}.active{{color:#102236}}.equation{{font-size:{42 if portrait else 40}px}}.matrix-name{{font-size:36px;font-weight:bold}}
+    .visual.has-node-key{{flex-direction:column;gap:{round(14*scale)}px}}
+    .has-node-key .diagram{{height:0;flex:1 1 0;min-height:{round(160*scale)}px}}
+    .node-key{{flex:0 0 auto;width:100%;min-width:0}}
+    .node-key-title{{font-size:{round(20*scale)}px;line-height:1.4;margin:0 0 {round(8*scale)}px;color:#65788C}}
+    .node-key-items{{display:grid;grid-template-columns:{'minmax(0,1fr)' if portrait else 'repeat(2,minmax(0,1fr))'};gap:{round(10*scale)}px {round(20*scale)}px}}
+    .node-detail{{min-width:0;font-size:{round(24*scale)}px;line-height:1.35;overflow-wrap:anywhere;border-left:3px solid {accent};padding-left:{round(10*scale)}px}}
     .code-heading{{height:100%;width:100%;font-size:22px;line-height:1.4;overflow:hidden;color:#65788C}}
     .code-row{{height:100%;width:100%;display:grid;grid-template-columns:52px minmax(0,1fr);overflow:hidden}}
     .code-number{{font:20px/44px 'DejaVu Sans Mono',monospace;color:#65788C;overflow:hidden;text-align:right;padding-right:12px}}
@@ -340,12 +346,39 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
       }
       scene.dataset.notesLayout=fits()?'reflowed':'unresolved';
     }
+    function fitNodeLabels(scene){
+      if(scene.dataset.labelLayout || !scene.getBoundingClientRect().width)return;
+      const labels=[...scene.querySelectorAll('.node-label')];
+      if(!labels.some(el=>el.scrollHeight>el.clientHeight+1||el.scrollWidth>el.clientWidth+1)){
+        scene.dataset.labelLayout='normal';return;
+      }
+      const visual=scene.querySelector('.visual'),key=document.createElement('div');
+      key.className='node-key';key.setAttribute('role','group');
+      const heading=document.createElement('p');heading.className='node-key-title';heading.dataset.safe='node-key-title';
+      heading.textContent=board.video.language==='en'?'Node labels':'Nhãn trong sơ đồ';
+      key.append(heading);
+      const items=document.createElement('div');items.className='node-key-items';key.append(items);
+      const codes=labels.map(el=>el.textContent.match(/^([A-Za-z]+[0-9]+)\\s*:/)?.[1]);
+      labels.forEach((el,index)=>{
+        const text=el.textContent,code=codes[index];
+        const named=code&&codes.filter(value=>value===code).length===1;
+        const ref=named?code:'#'+(index+1);
+        const detail=document.createElement('div');detail.className='node-detail';detail.dataset.safe='node-detail';
+        // Match the original node's reveal stage and preserve the full formula.
+        detail.dataset.reveal=el.closest('[data-reveal]')?.dataset.reveal||'0';
+        if(!named)detail.append(document.createTextNode(ref+' · '));
+        const full=document.createElement('span');full.textContent=text;detail.append(full);items.append(detail);
+        el.querySelector('span').textContent=ref;
+      });
+      visual.classList.add('has-node-key');visual.append(key);scene.dataset.labelLayout='key';
+    }
     window.seekScene=(index,progress=1)=>{
       for(const scene of document.querySelectorAll('[data-scene]')){
         const active=Number(scene.dataset.scene)===index;
         scene.style.display=active?'grid':'none';
         if(!active)continue;
         fitPoints(scene);
+        fitNodeLabels(scene);
         const codePage=Math.min(Number(scene.dataset.codePages)-1,Math.floor(Math.max(0,progress)*Number(scene.dataset.codePages)));
         scene.querySelectorAll('[data-code-page]').forEach(el=>el.style.display=Number(el.dataset.codePage)===codePage?'inline':'none');
         const count=Number(scene.dataset.steps), stage=Math.min(count-1,Math.floor(Math.max(0,progress)*count));
@@ -375,6 +408,10 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
         const r=el.getBoundingClientRect();
         if(el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)errors.push('overflow: '+el.dataset.safe+': '+el.textContent);
         const scene=el.closest('.scene'),footer=scene.querySelector('footer').getBoundingClientRect(),main=scene.querySelector('main').getBoundingClientRect();
+        if(el.dataset.safe==='node-detail'||el.dataset.safe==='node-key-title'){
+          const area=el.closest('.visual').getBoundingClientRect();
+          if(r.top<area.top-1||r.bottom>area.bottom+1||r.left<area.left-1||r.right>area.right+1)errors.push('outside node key: '+el.textContent);
+        }
         if(el.dataset.safe==='point'){
           const notes=el.closest('aside').getBoundingClientRect();
           if(r.top<notes.top-1||r.bottom>notes.bottom+1||r.left<notes.left-1||r.right>notes.right+1)errors.push('outside notes: '+el.textContent);
@@ -397,6 +434,7 @@ def render_html(storyboard: Storyboard, theme: str = "google", *, video: bool = 
       for(const scene of document.querySelectorAll('.scene')){
         delete scene.dataset.notesLayout;
         fitPoints(scene);
+        fitNodeLabels(scene);
       }
     });
     if(__VIDEO__){window.seekScene(0,0);

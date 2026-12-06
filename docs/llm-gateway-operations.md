@@ -401,3 +401,23 @@ be rendered again. Real Chromium regression checks cover the reported Vietnamese
 leaf-value sentence with longer companion bullets, landscape 1080p/720p and
 portrait, light/dark themes, PDF output and video seek/QA. These checks use local
 fixtures and do not call paid speech or model APIs.
+
+
+### Studio long node labels
+
+The renderer measures SVG node labels after layout. If any label overflows,
+it retains the original graph and arrows, replaces in-node text with unique
+short references, and places every full original label in a readable key in
+the same scene. Unique clause codes such as C1/C8 are reused; labels without
+unique codes receive numbered references. Formula text, logical operators and
+arguments are not rewritten or truncated. Short labels retain their usual
+in-node rendering. Key entries follow their nodes' animation stages, and the
+layout is reused during seeking instead of rebuilt every video frame.
+
+QA checks the key as well as the graph; an oversized key still fails instead
+of being clipped. This is a node-label fallback, not a bypass of connector,
+caption or diagram-density validation. Retry an affected saved plan after
+rolling out the updated AI worker; no extra model request is needed for this
+layout recovery. Local Chromium/PDF/video-frame regressions use the reported
+C1/C10/C8/C12 formulas, landscape 1080p/720p and portrait, and check preserved
+labels, arrows, unique references and inert HTML-like input.
