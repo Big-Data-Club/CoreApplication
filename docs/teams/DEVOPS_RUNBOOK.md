@@ -12,6 +12,17 @@
 > values only from the approved password manager, GitHub Environment secrets,
 > or Kubernetes Secret objects under the principle of least privilege.
 
+## Studio storage on Cloudflare R2
+
+Studio uses the existing `MINIO_ENDPOINT`, S3 access key/secret and SSL settings,
+just like LMS uploads. No Cloudflare management API token is needed. Use a
+separate `STUDIO_TEMPORARY_BUCKET` (default `<MINIO_BUCKET>-studio-temporary`),
+allow existing S3 credentials to read/write/delete that bucket, and keep both
+public r2.dev access and custom domains disabled in its Cloudflare settings.
+Studio skips unsupported S3 bucket-policy/versioning APIs only for R2 endpoints;
+MinIO/AWS checks remain active. After deploying the updated AI worker, retry a
+failed render. Ten-minute temporary-media expiry and cleanup are unchanged.
+
 ## 1. Purpose and operating principles
 
 Visual indexing uses `VLM_CONCURRENCY=1` per process and

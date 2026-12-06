@@ -200,7 +200,18 @@ V022 adds AI-owned media manifests, idempotency receipts, encrypted shared-chann
 connection storage and resumable upload jobs. All new Studio artifacts live in
 the private **unversioned** bucket `STUDIO_TEMPORARY_BUCKET` (default
 `<MINIO_BUCKET>-studio-temporary`). Reusing the public LMS bucket, an anonymous
-policy or enabled/suspended versioning is rejected. Keep IAM access private;
+policy or enabled/suspended versioning is rejected on MinIO/AWS-compatible
+providers. For Cloudflare R2 endpoints, Studio reuses the existing MinIO SDK,
+endpoint and S3 credentials, as LMS uploads do. R2 does not implement
+`GetBucketPolicy` or `GetBucketVersioning`, so these two checks are omitted
+only for `*.r2.cloudflarestorage.com` (including jurisdiction endpoints).
+Configure the separate Studio bucket as private in Cloudflare: disable public
+r2.dev access and custom domains. Runtime S3 calls cannot verify these settings;
+no additional Cloudflare management token is required. Bucket existence,
+creation, upload and authorization errors still propagate. See [R2 S3 API
+compatibility](https://developers.cloudflare.com/r2/api/s3/api/) and
+[public bucket settings](https://developers.cloudflare.com/r2/buckets/public-buckets/).
+Keep IAM access private;
 do not set whole-bucket expiration because source artifacts persist.
 
 `source/` contains persistent HTML/storyboard/PDF/Markdown/QA. `temporary/`

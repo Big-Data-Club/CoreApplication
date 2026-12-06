@@ -14,6 +14,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -36,6 +37,9 @@ def bucket_name() -> str:
 
 def _private_client():
     from minio.error import S3Error
+    endpoint = get_settings().minio_endpoint
+    host = urlsplit(endpoint if "://" in endpoint else f"https://{endpoint}").hostname or ""
+    is_r2 = host.lower().endswith(".r2.cloudflarestorage.com")
     client = _client()
     bucket = bucket_name()
     if not client.bucket_exists(bucket):
@@ -44,6 +48,11 @@ def _private_client():
         except S3Error as exc:
             if exc.code != "BucketAlreadyOwnedByYou":
                 raise
+    if is_r2:
+        # Reuse the same S3 client/credentials as other uploads. R2 has no S3
+        # bucket policies or versioning API; bucket privacy is configured in
+        # Cloudflare (disable r2.dev and custom domains for the Studio bucket).
+        return client
     try:
         client.get_bucket_policy(bucket)
     except S3Error as exc:

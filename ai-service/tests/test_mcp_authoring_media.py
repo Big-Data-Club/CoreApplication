@@ -116,7 +116,7 @@ def test_public_or_versioned_bucket_fails_closed(policy,version):
     if not policy:
         storage.get_bucket_policy.side_effect = S3Error("NoSuchBucketPolicy","none","bucket","request","host",None)
     storage.get_bucket_versioning.return_value.status = version
-    with patch.object(media,"_client",return_value=storage), patch.object(media,"bucket_name",return_value="private"):
+    with patch.object(media,"get_settings",return_value=SimpleNamespace(minio_endpoint="minio:9000")), patch.object(media,"_client",return_value=storage), patch.object(media,"bucket_name",return_value="private"):
         with pytest.raises(ValueError): media._private_client()
     storage.put_object.assert_not_called()
 
