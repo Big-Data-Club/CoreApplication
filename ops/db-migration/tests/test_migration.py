@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import psycopg2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kube import APIError, LOCK, MANAGED, STATE, claim, state
+from kube import APIError, Kube, LOCK, MANAGED, STATE, claim, state
 from runner import Migration, PREFIXES, endpoint, uses_database
 from replication import MigrationError, Replica, connect
 from server import BASE, Handler, grafana_admin, make_job, start, validate_request
@@ -56,6 +56,9 @@ class FakeKube:
             return {**copy.deepcopy(self.dep), "status": {"observedGeneration": 1, "updatedReplicas": count,
                     "availableReplicas": count, "replicas": count}}
         return {"items": []}
+
+    def can_scale(self, name):
+        return True
 
     def secret(self, name):
         return copy.deepcopy(self.endpoints[name])
@@ -261,6 +264,30 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("in profile but not discovered: retired-worker", self.output)
         self.assertEqual(state(self.kube)["phase"], "failed_source_active")
         self.assertFalse(any(call[2].endswith("/scale") for call in self.kube.calls))
+
+    def test_missing_scale_permission_fails_before_copy_or_quiescing(self):
+        with patch.object(self.kube, "can_scale", return_value=False):
+            ok, migration = self.migrate()
+        self.assertFalse(ok)
+        self.assertEqual(migration.preflight_check, "writer_permissions")
+        self.assertIn("cannot patch deployments/scale for lms-service", self.output)
+        self.assertEqual(migration.replicas, [])
+        self.assertFalse(any(call[2].endswith("/scale") for call in self.kube.calls))
+        self.assertEqual(state(self.kube)["phase"], "failed_source_active")
+
+    def test_access_review_targets_exact_scale_subresource_and_namespace(self):
+        kube = Kube.__new__(Kube)
+        kube.namespace = "default"
+        self.assertEqual(kube.path("selfsubjectaccessreviews"),
+                         "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews")
+        with patch.object(kube, "request", return_value={"status": {"allowed": True}}) as request:
+            self.assertTrue(kube.can_scale("ai-memory-worker"))
+        attributes = request.call_args.kwargs["body"]["spec"]["resourceAttributes"]
+        self.assertEqual(attributes, {"namespace": "default", "verb": "patch", "group": "apps",
+                                     "resource": "deployments", "subresource": "scale", "name": "ai-memory-worker"})
+        for status in ({}, {"allowed": False}, {"allowed": True, "evaluationError": "unavailable"}):
+            with patch.object(kube, "request", return_value={"status": status}):
+                self.assertFalse(kube.can_scale("ai-memory-worker"))
 
     def test_preflight_failure_does_not_scale_or_patch_runtime(self):
         FakeReplica.failure = "preflight"

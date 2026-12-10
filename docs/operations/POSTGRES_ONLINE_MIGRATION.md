@@ -313,6 +313,29 @@ database. It does not require deleting the source or resetting the lock.
 | Job Failed with a nonterminal state | The Pod may have been OOM-killed, lost with a node, killed, or timed out. Treat it as requiring recovery; the recorded phase alone cannot prove what the Job last changed. |
 | `succeeded` | All Deployments reached their previous replica counts and became Ready. Run approved application smoke checks. |
 
+### HTTP 403 while quiescing writers (2026-12-10)
+
+The migration profile and the worker Role's `deployments/scale` resourceNames
+must both include `ai-interactive-worker` and `ai-memory-worker`. An outdated
+Role can reject stopping these writers after table copy completes and reject
+the source-recovery scale call as well. The resulting `recovery_required` lock
+must remain held until an operator verifies the run's actual failed phase and
+runtime state. Table-copy counts or small WAL lag do not establish cutover.
+
+New runners check exact namespaced scale permissions using SelfSubjectAccessReview
+in preflight (`writer_permissions`), before creating replication or stopping
+workloads. Tests ensure the profile's writer set matches the Role's narrow
+scale allowlist. See [Kubernetes access review](https://kubernetes.io/docs/reference/kubernetes-api/definitions/self-subject-access-review-v1-authorization/).
+
+For an already stopped Job, updating RBAC does not resume the process. The normal
+deploy workflow also refuses to replace the console while the database operation
+lock is held. An operator may apply **only** `k3s/db-migration/rbac.yaml` to repair
+permissions while retaining the lock; do not apply the entire stack, restart the
+migration Job, or release the lock to make CI proceed. Read the state ConfigMap,
+confirm the Job is no longer running and follow the recovery procedure below.
+If destination writers may have started, recover forward rather than switching
+back to the source automatically.
+
 For manual recovery:
 
 1. Confirm the Job and Pod are no longer running. Never release the lock while

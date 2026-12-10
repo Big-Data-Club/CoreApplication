@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -20,6 +21,16 @@ def load_script(name):
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_scale_permission_allowlist_matches_all_profile_writers(self):
+        profiles = json.loads((ROOT / "k3s/db-migration/profiles.json").read_text())
+        expected = {writer for profile in profiles for writer in profile["writers"]}
+        rbac = (ROOT / "k3s/db-migration/rbac.yaml").read_text()
+        rule = re.search(r"resources: \[deployments/scale\]\s+resourceNames: \[([^\]]+)\]\s+verbs: \[patch\]", rbac)
+        self.assertIsNotNone(rule, "Expected a named, patch-only scale permission rule")
+        permitted = {name.strip() for name in rule.group(1).split(",")}
+        self.assertEqual(permitted, expected)
+
+
     @unittest.skipUnless(shutil.which("kubectl"), "Kustomize is validated separately on the CI host")
     def test_renderer_pins_both_images_without_credentials_or_migration_jobs(self):
         deploy = load_script("deploy-db-migration")

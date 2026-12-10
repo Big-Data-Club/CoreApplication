@@ -22,6 +22,8 @@ class Kube:
         self.tls = ssl.create_default_context(cafile=str(self.sa / "ca.crt"))
 
     def path(self, resource, name=""):
+        if resource == "selfsubjectaccessreviews":
+            return "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
         groups = {"deployments": "apps/v1", "statefulsets": "apps/v1",
                   "jobs": "batch/v1", "cronjobs": "batch/v1",
                   "horizontalpodautoscalers": "autoscaling/v2"}
@@ -44,6 +46,15 @@ class Kube:
 
     def patch(self, resource, name, body):
         return self.request("PATCH", resource, name, body)
+
+    def can_scale(self, name):
+        result = self.request("POST", "selfsubjectaccessreviews", body={
+            "apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+            "spec": {"resourceAttributes": {"namespace": self.namespace,
+                "verb": "patch", "group": "apps", "resource": "deployments",
+                "subresource": "scale", "name": name}}})
+        status = result.get("status", {})
+        return status.get("allowed") is True and not status.get("evaluationError")
 
     def secret(self, name):
         return {key: base64.b64decode(value).decode() for key, value in self.get("secrets", name).get("data", {}).items()}

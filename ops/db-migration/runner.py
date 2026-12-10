@@ -129,6 +129,11 @@ class Migration:
                 "Profile writer list does not match discovered database consumers; "
                 "discovered but not in profile: " + (", ".join(unlisted) or "none") +
                 "; in profile but not discovered: " + (", ".join(absent) or "none"))
+        self.preflight_check = "writer_permissions"
+        for name in sorted(self.workloads):
+            if not self.kube.can_scale(name):
+                raise MigrationError("Migration worker cannot patch deployments/scale for " + name +
+                                     "; update worker RBAC before starting migration")
         for resource in ("statefulsets", "cronjobs", "jobs"):
             for obj in self.kube.get(resource)["items"]:
                 spec = obj["spec"]

@@ -68,7 +68,7 @@ rules:
     verbs: [get, list]
   - apiGroups: [apps]
     resources: [deployments/scale]
-    resourceNames: [auth-service, lms-service, lab-service, chat-service, ai-service, ai-worker, course-blueprint-worker, ai-lab-authoring-worker, dutylog-service]
+    resourceNames: [auth-service, lms-service, lab-service, chat-service, ai-service, ai-worker, ai-interactive-worker, ai-memory-worker, course-blueprint-worker, ai-lab-authoring-worker, dutylog-service]
     verbs: [patch]
   - apiGroups: ['']
     resources: [pods]
