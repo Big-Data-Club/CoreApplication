@@ -242,6 +242,26 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(state(self.kube)["phase"], "recovery_required")
         self.assertEqual(self.kube.get("configmaps", LOCK)["data"]["owner"], "migration:" + RUN_ID)
 
+    def test_unlisted_database_consumer_is_named_before_any_writer_stops(self):
+        extra = copy.deepcopy(self.kube.dep)
+        extra["metadata"]["name"] = "ai-memory-worker"
+        self.kube.objects[("deployments", "")] = {"items": [self.kube.dep, extra]}
+        ok, migration = self.migrate()
+        self.assertFalse(ok)
+        self.assertEqual(migration.preflight_check, "writer_inventory")
+        self.assertIn("discovered but not in profile: ai-memory-worker", self.output)
+        self.assertFalse(any(call[2].endswith("/scale") for call in self.kube.calls))
+        self.assertFalse(any(call[1:3] == ("secrets", "bdc-secrets") for call in self.kube.calls))
+
+    def test_profile_names_absent_deployments_without_starting_cutover(self):
+        with patch.dict(PROFILE, {"writers": ["lms-service", "retired-worker"]}):
+            ok, migration = self.migrate()
+        self.assertFalse(ok)
+        self.assertEqual(migration.preflight_check, "writer_inventory")
+        self.assertIn("in profile but not discovered: retired-worker", self.output)
+        self.assertEqual(state(self.kube)["phase"], "failed_source_active")
+        self.assertFalse(any(call[2].endswith("/scale") for call in self.kube.calls))
+
     def test_preflight_failure_does_not_scale_or_patch_runtime(self):
         FakeReplica.failure = "preflight"
         ok, _ = self.migrate()

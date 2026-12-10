@@ -206,6 +206,17 @@ the console. As an optional CLI alternative,
 `python3 scripts/configure-db-migration.py --enable` accepts both URLs through
 hidden prompts; it configures endpoints but does not start migration.
 
+A `[writer_inventory]` failure means the profile's `writers` set differs from
+Deployments discovered through database Secret references. The error now lists
+both unlisted consumers and profile entries absent from the cluster. The base
+profile includes `ai-interactive-worker` and `ai-memory-worker`, alongside the
+other AI workers. Update the migration console's profile ConfigMap from the
+reviewed inventory and deploy its matching runner image before retrying. Merely
+editing the repository file does not change the cluster profile. Do not remove
+the check or copy arbitrary workloads into the approved list without review.
+This preflight failure occurs before scaling writers or switching runtime DB
+credentials; confirm the run reports `failed_source_active` before retrying.
+
 Before starting, complete **Prepare Neon**, especially source logical
 replication, and compare [profiles.json](../../k3s/db-migration/profiles.json)
 with actual cluster writers. Sign in as a Grafana server Admin, select the

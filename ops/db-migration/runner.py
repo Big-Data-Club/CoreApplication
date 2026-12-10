@@ -123,7 +123,12 @@ class Migration:
             if uses_database(dep["spec"]["template"]):
                 self.workloads[dep["metadata"]["name"]] = dep
         if set(self.workloads) != set(self.profile["writers"]):
-            raise MigrationError("Profile writer list does not match discovered database consumers")
+            unlisted = sorted(set(self.workloads) - set(self.profile["writers"]))
+            absent = sorted(set(self.profile["writers"]) - set(self.workloads))
+            raise MigrationError(
+                "Profile writer list does not match discovered database consumers; "
+                "discovered but not in profile: " + (", ".join(unlisted) or "none") +
+                "; in profile but not discovered: " + (", ".join(absent) or "none"))
         for resource in ("statefulsets", "cronjobs", "jobs"):
             for obj in self.kube.get(resource)["items"]:
                 spec = obj["spec"]
