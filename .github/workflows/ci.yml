@@ -251,13 +251,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: false
-          token: ${{ secrets.SUBMODULE_PAT || github.token }}
+          token: ${{ github.token }}
 
       - name: Check out required service submodules
         if: matrix.should_build == true
         env:
           SERVICE_CONTEXT: ${{ matrix.context }}
           SUBMODULE_PAT_CONFIGURED: ${{ secrets.SUBMODULE_PAT != '' }}
+          SUBMODULE_PAT: ${{ secrets.SUBMODULE_PAT }}
         run: python3 scripts/checkout-service-submodules.py "$SERVICE_CONTEXT"
 
       - name: Check available SQL releases

@@ -1187,12 +1187,15 @@ The default `GITHUB_TOKEN` is scoped to CoreApplication and cannot read another
 private repository. For gateway image builds, configure **CoreApplication →
 Settings → Secrets and variables → Actions → New repository secret** named
 `SUBMODULE_PAT`. Use a fine-grained token with **Resource owner: Big-Data-Club** and selected
-repositories CoreApplication, BDCHub---AIGateway, and any other private submodule
+repositories BDCHub---AIGateway and any other private submodule
 needed by the selected build; grant **Contents: Read-only**. Complete organization
 approval/SSO requirements where applicable. The token owner must already have
 access; storing a token cannot create repository access.
 
-Build checkout uses this secret when present and the default token otherwise.
+Root checkout always uses `GITHUB_TOKEN` with `contents: read`. The submodule
+helper uses `SUBMODULE_PAT` only for selected submodule clones; without a PAT,
+it inherits the checkout token. An expired or restricted submodule PAT therefore
+does not prevent root checkout or builds such as Farm that need no submodule.
 Gateway builds explicitly stop with instructions if the secret is absent, rather
 than silently trying a default token that cannot work. If it exists but checkout
 still reports Repository not found, check selected repositories, token expiry,

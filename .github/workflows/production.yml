@@ -282,12 +282,13 @@ jobs:
         with:
           submodules: false
           fetch-depth: 1
-          token: ${{ secrets.SUBMODULE_PAT || github.token }}
+          token: ${{ github.token }}
 
       - name: Check out required service submodules
         env:
           SERVICE_CONTEXT: ${{ matrix.context }}
           SUBMODULE_PAT_CONFIGURED: ${{ secrets.SUBMODULE_PAT != '' }}
+          SUBMODULE_PAT: ${{ secrets.SUBMODULE_PAT }}
         run: python3 scripts/checkout-service-submodules.py "$SERVICE_CONTEXT"
 
       - name: Check available SQL releases

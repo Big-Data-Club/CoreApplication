@@ -68,6 +68,23 @@ class ServiceSubmoduleTests(unittest.TestCase):
         self.assertEqual(environment["GIT_CONFIG_VALUE_3"], "AUTHORIZATION: basic synthetic-test-value")
         self.assertEqual(environment["GIT_TERMINAL_PROMPT"], "0")
 
+    def test_submodule_pat_overrides_root_header_only_in_child_environment(self):
+        import base64
+        token = "synthetic-submodule-token"
+        with patch.object(checkout.subprocess, "check_output") as read_config, patch.dict(os.environ, {"SUBMODULE_PAT": token}, clear=True):
+            environment = checkout.submodule_environment()
+        read_config.assert_not_called()
+        expected = "AUTHORIZATION: basic " + base64.b64encode(("x-access-token:" + token).encode()).decode()
+        self.assertEqual(environment["GIT_CONFIG_VALUE_3"], expected)
+        self.assertNotIn("SUBMODULE_PAT", environment)
+
+    def test_root_checkout_does_not_use_submodule_pat(self):
+        for name in ("production.yml", "ci.yml"):
+            content = (ROOT / ".github/workflows" / name).read_text()
+            self.assertNotIn("token: ${{ secrets.SUBMODULE_PAT || github.token }}", content)
+            self.assertIn("token: ${{ github.token }}", content)
+            self.assertIn("SUBMODULE_PAT: ${{ secrets.SUBMODULE_PAT }}", content)
+
     def test_native_git_rewrites_ssh_urls_for_child_clones(self):
         with patch.object(checkout.subprocess, "check_output", return_value=b"AUTHORIZATION: basic synthetic-test-value"), patch.dict(os.environ, {}, clear=True):
             environment = checkout.submodule_environment()

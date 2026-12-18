@@ -2,6 +2,7 @@
 """Initialize only pinned submodules needed by one service build context."""
 from __future__ import annotations
 
+import base64
 import os
 from pathlib import PurePosixPath
 import subprocess
@@ -31,17 +32,21 @@ def submodule_environment() -> dict[str, str]:
     # clone processes do not inherit it. Pass it ephemerally, never in argv/logs
     # or a global Git config on the reused runner. Also support SSH gitlinks.
     environment = os.environ.copy()
+    token = environment.pop("SUBMODULE_PAT", "")
     entries = [
         ("url.https://github.com/.insteadOf", "git@github.com:"),
         ("url.https://github.com/.insteadOf", "ssh://git@github.com/"),
     ]
-    try:
-        header = subprocess.check_output(
-            ["git", "config", "--local", "--get", "http.https://github.com/.extraheader"],
-            stderr=subprocess.DEVNULL,
-        ).decode("utf-8").strip()
-    except subprocess.CalledProcessError:
-        header = ""
+    if token:
+        header = "AUTHORIZATION: basic " + base64.b64encode(("x-access-token:" + token).encode()).decode()
+    else:
+        try:
+            header = subprocess.check_output(
+                ["git", "config", "--local", "--get", "http.https://github.com/.extraheader"],
+                stderr=subprocess.DEVNULL,
+            ).decode("utf-8").strip()
+        except subprocess.CalledProcessError:
+            header = ""
     if header:
         entries.extend([("http.https://github.com/.extraheader", ""),
                         ("http.https://github.com/.extraheader", header)])
@@ -70,7 +75,7 @@ def main(argv: list[str]) -> int:
         return 0
     if "ai-gateway" in paths and os.environ.get("SUBMODULE_PAT_CONFIGURED", "").lower() != "true":
         print("::error::Building private ai-gateway requires the CoreApplication Actions secret SUBMODULE_PAT. "
-              "Grant its token Contents: read on CoreApplication and BDCHub---AIGateway; "
+              "Grant its token Contents: read on BDCHub---AIGateway; "
               "a default GITHUB_TOKEN cannot read another private repository.", file=sys.stderr)
         return 1
     print("Checking out pinned service submodules: " + ", ".join(paths), flush=True)
