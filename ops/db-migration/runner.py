@@ -15,6 +15,24 @@ from replication import MigrationError, Replica, query
 
 PREFIXES = {"POSTGRES", "LMS_POSTGRES", "LAB_POSTGRES", "CHAT_POSTGRES", "AI_POSTGRES", "DUTYLOG_POSTGRES"}
 RECOVERY = "bdc-db-migration-recovery"
+# Dedicated URL credentials participate in the same source/target cutover.
+URL_BINDINGS = {
+    "bdc-farm-secrets": ("FARM_DATABASE_URL", "gamefarm", (MANAGED,
+        "bdc.io/farm-connection-source", "bdc.io/farm-managed-url-sha256")),
+    "bdc-workspace-secrets": ("DATABASE_URL", "bdc_workspace", (MANAGED,)),
+}
+
+
+def url_consumers(template):
+    names = set()
+    for container in template.get("spec", {}).get("containers", []) + template.get("spec", {}).get("initContainers", []):
+        for item in container.get("env", []):
+            ref = item.get("valueFrom", {}).get("secretKeyRef", {})
+            if ref.get("name") in URL_BINDINGS and ref.get("key") == URL_BINDINGS[ref["name"]][0]:
+                names.add(ref["name"])
+        names.update(item["secretRef"]["name"] for item in container.get("envFrom", [])
+                     if item.get("secretRef", {}).get("name") in URL_BINDINGS)
+    return names
 
 
 def endpoint(url, runtime=False):
@@ -34,6 +52,8 @@ def endpoint(url, runtime=False):
 
 
 def uses_database(template):
+    if url_consumers(template):
+        return True
     for c in template.get("spec", {}).get("containers", []) + template.get("spec", {}).get("initContainers", []):
         for item in c.get("env", []):
             ref = item.get("valueFrom", {}).get("secretKeyRef", {})
@@ -60,6 +80,7 @@ class Migration:
         self.status = state(kube)
         self.preflight_check = None
         self.current_replica = None
+        self.url_bindings = {}
 
     def update(self, phase, **fields):
         self.status.update(phase=phase, updated_at=datetime.now(timezone.utc).isoformat(), **fields)
@@ -118,8 +139,31 @@ class Migration:
             databases.add(decoded[prefix + "_DB"])
         if live_config["data"].get("AI_DB_SSL") != src["sslmode"]:
             raise MigrationError("Source profile TLS setting does not match runtime configuration")
+        deployments = self.kube.get("deployments")["items"]
+        present = set().union(*(url_consumers(dep["spec"]["template"]) for dep in deployments))
+        for name in sorted(present):
+            key, database, annotation_keys = URL_BINDINGS[name]
+            self.preflight_check = "runtime_binding:" + name
+            secret = self.kube.get("secrets", name)
+            encoded = secret.get("data", {}).get(key)
+            try:
+                source_url = base64.b64decode(encoded, validate=True).decode() if encoded else ""
+                binding = endpoint(source_url, runtime=True)
+                parsed = urlsplit(source_url)
+            except (ValueError, UnicodeError):
+                raise MigrationError("Missing or invalid TLS database URL in " + name) from None
+            if parsed.path != "/" + database or parsed.fragment:
+                raise MigrationError(name + " must point to its service database: " + database)
+            if binding["host"] not in {src["host"], source_direct["host"]} or any(binding[k] != src[k] for k in ("user", "password", "sslmode")):
+                raise MigrationError(name + " does not match the selected source; migrate its separate source explicitly before this cutover")
+            annotations = secret.get("metadata", {}).get("annotations", {}) or {}
+            self.url_bindings[name] = {
+                "key": key, "database": database, "source_url": source_url,
+                "target_url": urlsplit(self.target["runtime_url"])._replace(path="/" + database, fragment="").geturl(),
+                "snapshot": {"data": {key: encoded}, "annotations": {k: annotations.get(k) for k in annotation_keys}}}
+            databases.add(database)
         self.preflight_check = "writer_inventory"
-        for dep in self.kube.get("deployments")["items"]:
+        for dep in deployments:
             if uses_database(dep["spec"]["template"]):
                 self.workloads[dep["metadata"]["name"]] = dep
         if set(self.workloads) != set(self.profile["writers"]):
@@ -134,6 +178,9 @@ class Migration:
             if not self.kube.can_scale(name):
                 raise MigrationError("Migration worker cannot patch deployments/scale for " + name +
                                      "; update worker RBAC before starting migration")
+        for name in self.url_bindings:
+            if not self.kube.can_patch_secret(name):
+                raise MigrationError("Migration worker cannot patch " + name + "; update worker RBAC before starting migration")
         for resource in ("statefulsets", "cronjobs", "jobs"):
             for obj in self.kube.get(resource)["items"]:
                 spec = obj["spec"]
@@ -158,6 +205,7 @@ class Migration:
             "managed_config": live_config["metadata"].get("annotations", {}).get(MANAGED),
             "managed_secret": live_secret["metadata"].get("annotations", {}).get(MANAGED),
             "replicas": {name: dep["spec"].get("replicas", 1) for name, dep in self.workloads.items()}}
+        self.snapshot["url_secrets"] = {name: binding["snapshot"] for name, binding in self.url_bindings.items()}
         # Only the recovery Secret contains old credential values. Dashboard
         # state, logs, ConfigMaps and Pod specifications never contain URLs.
         self.preflight_check = "recovery_snapshot"
@@ -167,14 +215,19 @@ class Migration:
             # Binding keys are fixed application identifiers; DB names and
             # endpoint values must never appear in diagnostics.
             bindings = [p for p in sorted(PREFIXES) if decoded[p + "_DB"] == database]
+            url_binding = next((v for v in self.url_bindings.values() if v["database"] == database), None)
+            if url_binding:
+                bindings.append(url_binding["key"])
             self.preflight_check = "database_connection:" + ",".join(bindings)
             replica = self.factory(self.source["direct_url"], self.target["direct_url"], database, self.run_id, index)
             replica.safe_binding = ",".join(bindings)
+            replica.runtime_source_url = url_binding["source_url"] if url_binding else self.source["runtime_url"]
+            replica.runtime_target_url = url_binding["target_url"] if url_binding else self.target["runtime_url"]
             self.replicas.append(replica)
             self.preflight_check = "database_prerequisites:" + ",".join(bindings)
             replica.preflight()
-            for label, url in (("source", self.source["runtime_url"]),
-                               ("destination", self.target["runtime_url"])):
+            for label, url in (("source", replica.runtime_source_url),
+                               ("destination", replica.runtime_target_url)):
                 self.preflight_check = "runtime_connectivity:" + label + ":" + ",".join(bindings)
                 replica.check_runtime_endpoint(url)
         # All source slots must exist to retain WAL, but only a bounded number
@@ -280,11 +333,21 @@ class Migration:
             **{p + "_USER": encode(self.destination["user"]) for p in PREFIXES},
             **{p + "_PASSWORD": encode(self.destination["password"]) for p in PREFIXES}}})
 
+        for name, binding in self.url_bindings.items():
+            annotations = {MANAGED: "migration:" + self.run_id}
+            if name == "bdc-farm-secrets":
+                annotations.update({"bdc.io/farm-connection-source": "explicit", "bdc.io/farm-managed-url-sha256": None})
+            self.kube.patch("secrets", name, {"metadata": {"annotations": annotations},
+                "data": {binding["key"]: encode(binding["target_url"])}})
+
     def restore_source(self):
         if self.config_changed:
             for resource, key, name in (("configmaps", "config", "bdc-config"), ("secrets", "secret", "bdc-secrets")):
                 self.kube.patch(resource, name, {"data": self.snapshot[key], "metadata": {
                     "annotations": {MANAGED: self.snapshot["managed_" + key]}}})
+            for name, saved in self.snapshot.get("url_secrets", {}).items():
+                self.kube.patch("secrets", name, {"data": saved["data"],
+                    "metadata": {"annotations": saved["annotations"]}})
         # Release table locks before allowing source writers to reconnect.
         for replica in self.replicas:
             replica.close()
@@ -322,7 +385,7 @@ class Migration:
                 self.prepared.append(replica)
                 self.active_replicas.append(replica)
                 replica.prepare_step = "verify_source_runtime"
-                replica.verify_runtime(self.source["runtime_url"], self.run_id)
+                replica.verify_runtime(replica.runtime_source_url, self.run_id)
                 # Bootstrap one database at a time. Disabled subscriptions
                 # retain their source slots and WAL until re-enabled.
                 replica.prepare_step = "initial_copy"
@@ -342,7 +405,7 @@ class Migration:
             for replica in self.replicas:
                 self.current_replica = replica
                 replica.prepare_step = "verify_target_runtime"
-                replica.verify_runtime(self.target["runtime_url"], self.run_id)
+                replica.verify_runtime(replica.runtime_target_url, self.run_id)
             self.update("quiescing")
             self.quiesced = True
             self.scale({name: 0 for name in self.workloads})
@@ -365,7 +428,7 @@ class Migration:
                 self.current_replica = replica
                 replica.finalize()
                 replica.drain_step = "verify_target_runtime"
-                replica.verify_runtime(self.target["runtime_url"], self.run_id + ":final")
+                replica.verify_runtime(replica.runtime_target_url, self.run_id + ":final")
             # Drop replication before target writes; retain table locks until
             # application restart. Failure here still permits source recovery.
             for replica in self.replicas:

@@ -98,14 +98,23 @@ class FormConfirmationControllerTest {
 
     @Test
     void rejectsInvalidEmailPayload() throws Exception {
-        String body = """
+        String badEmail = """
                 {"email":"not-an-email","fullName":"Nguyen Van A"}
+                """;
+        String blankName = """
+                {"email":"student@hcmut.edu.vn","fullName":"   "}
                 """;
 
         mvc.perform(post("/api/internal/forms/seminar-confirmation")
                         .header("X-Internal-Service-Secret", "test-internal-secret")
                         .contentType("application/json")
-                        .content(body))
+                        .content(badEmail))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/api/internal/forms/seminar-confirmation")
+                        .header("X-Internal-Service-Secret", "test-internal-secret")
+                        .contentType("application/json")
+                        .content(blankName))
                 .andExpect(status().isBadRequest());
 
         verifyNoInteractions(emailService);

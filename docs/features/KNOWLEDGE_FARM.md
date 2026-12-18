@@ -173,7 +173,9 @@ chạy migration Job. Không cần SSH chỉnh `.env` hoặc tạo Secret trên 
   giữ nguyên URL đã sửa và chuyển sang `explicit`; connection `shared` cũ chưa
   có digest cũng được giữ để tránh ghi đè bản sửa thủ công. Việc xoay credentials
   sau đó cần cập nhật URL explicit hoặc GitHub override tương ứng.
-- GitHub Actions Secret `FARM_DATABASE_URL`, nếu có, luôn ưu tiên hơn Kubernetes.
+- Sau migrate qua Grafana, annotation `bdc.io/db-managed` bảo vệ URL Farm trên
+  Kubernetes; GitHub Secret cũ không được ghi đè. Khi chưa có annotation này,
+  GitHub Actions Secret `FARM_DATABASE_URL`, nếu có, ưu tiên hơn Kubernetes.
   Kiểm tra cả repository secrets và environment `production` khi sửa kết nối;
   pipeline ghi nguồn cấu hình đã chọn, không ghi URL/password. Nếu bản deploy
   cũ còn chạy, đặt annotation `bdc.io/farm-connection-source=explicit` sau khi

@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Internal bridge used by the Next.js form handler after Google Sheets accepts
@@ -27,6 +28,8 @@ import java.util.Map;
 @RequiredArgsConstructor
 @Slf4j
 public class FormConfirmationController {
+
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
 
     private final EmailService emailService;
 
@@ -46,13 +49,21 @@ public class FormConfirmationController {
                     .body(Map.of("message", "Forbidden"));
         }
 
+        String email = request.email() == null ? "" : request.email().trim();
+        String fullName = request.fullName() == null ? "" : request.fullName().trim();
+        if (email.isEmpty() || email.length() > 254 || !EMAIL_PATTERN.matcher(email).matches()
+                || fullName.isEmpty() || fullName.length() > 120) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("message", "Invalid confirmation request"));
+        }
+
         emailService.sendSeminarConfirmationAsync(
-                request.email(),
-                request.fullName(),
+                email,
+                fullName,
                 request.eventTitle(),
                 request.sessions(),
                 request.lang());
-        log.info("Queued seminar confirmation email for {}", request.email());
+        log.info("Queued seminar confirmation email for {}", email);
         return ResponseEntity.accepted().body(Map.of("message", "Seminar confirmation email queued"));
     }
 }

@@ -11,6 +11,7 @@ from urllib.parse import quote, urlsplit
 
 SECRET = 'bdc-farm-secrets'
 SOURCE = 'bdc.io/farm-connection-source'
+DB_MANAGED = "bdc.io/db-managed"
 MANAGED_URL_DIGEST = 'bdc.io/farm-managed-url-sha256'
 
 
@@ -51,7 +52,11 @@ def connection_values(existing, config, shared, override=''):
         mode == 'shared' and current_url
         and annotations.get(MANAGED_URL_DIGEST) == url_digest(current_url)
     )
-    if override:
+    if annotations.get(DB_MANAGED):
+        if not current_url:
+            raise RuntimeError('Migration-managed Farm connection is missing; recover it before deployment')
+        mode = 'explicit'
+    elif override:
         data['FARM_DATABASE_URL'] = override
         mode = 'explicit'
     elif unchanged_managed_url or not current_url:
@@ -101,7 +106,8 @@ def main():
         annotations[MANAGED_URL_DIGEST] = url_digest(data['FARM_DATABASE_URL'])
     else:
         annotations.pop(MANAGED_URL_DIGEST, None)
-    source = ('GitHub Actions FARM_DATABASE_URL override' if os.environ.get('FARM_DATABASE_URL')
+    source = ('migration-managed Kubernetes FARM_DATABASE_URL (preserved)' if existing['metadata'].get('annotations', {}).get(DB_MANAGED)
+              else 'GitHub Actions FARM_DATABASE_URL override' if os.environ.get('FARM_DATABASE_URL')
               else 'managed shared PostgreSQL configuration' if mode == 'shared'
               else 'existing Kubernetes FARM_DATABASE_URL (preserved)')
     print('Farm database connection source: ' + source, file=sys.stderr)

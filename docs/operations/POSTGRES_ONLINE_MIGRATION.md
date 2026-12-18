@@ -58,6 +58,16 @@ application connection or readiness behavior.
   `AI_POSTGRES`, and `DUTYLOG_POSTGRES` must share the configured source,
   role, and TLS mode. Database names come from `bdc-secrets`; do not guess or
   change them.
+- Dedicated service bindings are included: `bdc-farm-secrets/FARM_DATABASE_URL`
+  (`gamefarm`) and `bdc-workspace-secrets/DATABASE_URL` (`bdc_workspace`). Both
+  Deployments are mandatory profile writers, are stopped for final synchronization,
+  and restart after their URL Secrets switch to the destination. The source URL
+  must match the configured source runtime or direct host, role, password and TLS;
+  a separate source/role fails preflight rather than being silently skipped.
+  The recovery Secret snapshots these URL fields and managed annotations under
+  `url_secrets`. Rollback restores only those fields, preserving unrelated keys.
+  Worker RBAC includes exact Secret patch and Deployment scale permissions;
+  preflight checks them before copying data.
 - The Job **creates destination databases with matching names if absent**.
   The destination role needs `CREATEDB`, or operators must create empty
   databases first. Prepare compatible extensions. Do not use a Neon branch
@@ -75,10 +85,10 @@ application connection or readiness behavior.
   runs during the writer pause and may lengthen cutover for large views.
   Multiple materialized views, partitioned, unlogged, foreign,
   extension-owned, or RLS tables and large objects are rejected before writers
-  stop. Other databases outside the six bindings are out of scope.
+  stop. Other databases outside these six shared bindings and two dedicated URL bindings are out of scope.
 - Freeze source DDL throughout the run, including DDL from personal clients.
   All writers must be approved Deployments. Preflight checks consumers of
-  `bdc-secrets` and rejects unknown consumers, HPAs on writers,
+  `bdc-secrets`, `bdc-farm-secrets` and `bdc-workspace-secrets` and rejects unknown consumers, HPAs on writers,
   database-consuming StatefulSets/Jobs/CronJobs, and unmanaged Pods.
   Operators must separately inventory external clients and credentials that
   do not follow these conventions. Reserve the destination for migration;
@@ -190,8 +200,8 @@ Enter the **source runtime URL** and **destination runtime URL** in
 the endpoint and credentials currently used by all application bindings;
 preflight rejects a mismatch before stopping writers. The URL database path
 is an administrative connection, not a database selection: a source URL ending
-in `/ai` and a destination ending in `/neondb` still move all six configured
-bindings and preserve each database name, including `ai` → `ai`.
+in `/ai` and a destination ending in `/neondb` still move all six shared bindings plus `gamefarm` and `bdc_workspace`,
+preserving each database name, including `ai` → `ai`.
 
 Neon pooled URLs containing `sslmode=require&channel_binding=require` are
 accepted. The direct URL for replication is derived by removing `-pooler`
@@ -348,7 +358,8 @@ For manual recovery:
    destination.
 3. Restore host, TLS, credentials, and replica counts from the recovery Secret
    only if you can prove destination writes never began. Patch the specific
-   fields; reapplying an entire Secret could overwrite unrelated credentials.
+   fields, including dedicated URL fields and annotations in `url_secrets`;
+   reapplying an entire Secret could overwrite unrelated credentials.
    Wait until services are Ready on the source.
 4. Remove only the subscription, publication, and slot named
    `bdcm_<20-character-run-id>_<index>` for that run and its
@@ -392,7 +403,8 @@ Compose uses PostgreSQL fixtures on tmpfs, exposes no host port, and does not
 connect to Neon. Set `PG_MAJOR=16` or `PG_MAJOR=17` to test those versions;
 PG18 is the default. An explicit fixture data directory keeps data on tmpfs
 across the PostgreSQL Docker image directory conventions. The
-integration test compares six databases on a four-worker destination after
+integration test compares eight databases (including `gamefarm` and
+`bdc_workspace`) on a four-worker destination after
 pausing and resuming subscriptions, concurrent INSERT/UPDATE/DELETE, final
 markers, used and unused sequences, quoted identifiers, DDL guarding, and
 slot cleanup. Unit tests cover auth/CSRF,
@@ -400,3 +412,28 @@ idempotency, duplicate Jobs, patch failures, and recovery boundaries.
 Staging checks of K3s readiness, ingress, Grafana cookies, RBAC, and real
 Neon limits are still required before a production cutover. Local tests do
 not replace them.
+
+## Replace a Workspace URL without copying data
+
+When an operator intentionally chooses a newly initialized `bdc_workspace`, run
+`python3 scripts/update-workspace-db-url.py` from the updated repository on the
+K3s operator host. The URL is entered through a hidden prompt. This command holds
+the shared database operation lock, preserves unrelated Secret keys, replaces only
+`bdc-workspace-secrets/DATABASE_URL`, and restarts Workspace. It does not delete,
+copy or restore the old database. The URL must name `bdc_workspace` and use TLS.
+
+## Roll out dedicated database support
+
+Push the migration worker/profile/RBAC changes to `main` and wait for the
+**Build and deploy PostgreSQL migration console** workflow to finish, including
+its PostgreSQL 16/17/18 integration matrix. This deploys the updated console,
+worker image, profile and RBAC together; applying RBAC alone does not update the
+worker logic. It does not start a database migration. Before the next run, verify
+both service URLs point at the selected current source; the destination must
+contain empty/new databases. The next Grafana migration copies the configured
+shared databases plus `gamefarm` and `bdc_workspace`, and switches all bindings.
+
+Deploy the Farm configuration sync change as well. Once the migration writes
+`bdc.io/db-managed`, Farm sync preserves that URL even if GitHub still holds an
+older `FARM_DATABASE_URL`. Coordinated URL/credential changes then require an
+operator-managed update rather than an automatic GitHub override.

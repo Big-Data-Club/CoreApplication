@@ -71,6 +71,22 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(second['FARM_DATABASE_URL'], override)
         self.assertEqual(mode, 'explicit')
 
+    def test_migrated_url_survives_stale_github_override(self):
+        first, mode = sync.connection_values(None, self.config, self.shared)
+        existing = secret(first, mode)
+        existing['metadata']['annotations'][sync.DB_MANAGED] = 'migration:test'
+        stale = 'postgres://old:test@old.invalid/gamefarm?sslmode=require'
+        second, mode = sync.connection_values(existing, self.config, self.shared, stale)
+        self.assertEqual(second, first)
+        self.assertEqual(mode, 'explicit')
+
+    def test_missing_migration_managed_url_cannot_fall_back_to_stale_override(self):
+        existing = secret({'FARM_EVENT_SECRET': 'x' * 32})
+        existing['metadata']['annotations'][sync.DB_MANAGED] = 'migration:test'
+        with self.assertRaises(RuntimeError):
+            sync.connection_values(existing, self.config, self.shared,
+                'postgres://old:test@old.invalid/gamefarm?sslmode=require')
+
     def test_wrong_database_and_malformed_urls_fail_closed(self):
         for url in ['postgres://u:p@host/auth', 'https://u:p@host/gamefarm', 'postgres://u@host/gamefarm', 'postgres://u:p@[broken/gamefarm']:
             with self.assertRaises(RuntimeError):

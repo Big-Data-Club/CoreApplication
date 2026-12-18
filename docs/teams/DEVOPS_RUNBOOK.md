@@ -1217,3 +1217,14 @@ organization/datasource boundary and a separate read-only credential; folder
 visibility alone is not datasource isolation on OSS. Confirm installed plugin
 compatibility and endpoint capabilities before provisioning. Do not put a PAT
 in dashboard JSON or use an operational green state for missing permissions.
+
+### PostgreSQL cutover: Farm và Workspace
+
+Luồng Grafana migrate bao gồm sáu binding PostgreSQL chung cùng `gamefarm` và
+`bdc_workspace`. Hai DB riêng dùng `bdc-farm-secrets/FARM_DATABASE_URL` và
+`bdc-workspace-secrets/DATABASE_URL`; phải chép dữ liệu, dừng writer và đổi URL
+cùng các service còn lại. Không chỉ đổi host trong `bdc-config`. URL của cả hai
+phải khớp nguồn đã chọn; khác host/role sẽ dừng ở preflight.
+Xem [quy trình và phục hồi](../operations/POSTGRES_ONLINE_MIGRATION.md).
+Để chủ động dùng DB Workspace mới mà không chép dữ liệu, chạy
+`python3 scripts/update-workspace-db-url.py` trên host có quyền K3s và nhập URL ẩn.

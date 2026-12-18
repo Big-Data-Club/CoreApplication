@@ -9,7 +9,7 @@ from runner import Migration
 
 SOURCE = "postgresql://migrator:local-fixture-only@source/postgres?sslmode=disable"
 TARGET = "postgresql://migrator:local-fixture-only@target/postgres?sslmode=disable"
-DATABASES = ("alpha", "beta", "gamma", "delta", "epsilon", "zeta")
+DATABASES = ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "gamefarm", "bdc_workspace")
 
 
 def wait(predicate):
@@ -99,8 +99,9 @@ def main():
     for replica in replicas:
         replica.fence()
     wait(lambda: all(r.barrier_applied() for r in scheduler.active_replicas))
-    scheduler.switch_active(replicas[3:])
-    wait(lambda: all(r.barrier_applied() for r in scheduler.active_replicas))
+    for offset in range(3, len(replicas), 3):
+        scheduler.switch_active(replicas[offset:offset + 3])
+        wait(lambda: all(r.barrier_applied() for r in scheduler.active_replicas))
     for replica in replicas:
         replica.finalize()
         replica.verify_runtime(TARGET, "a" * 32 + ":final")
@@ -116,7 +117,7 @@ def main():
         replica.cleanup()
         assert not query(replica.source, "SELECT 1 FROM pg_replication_slots WHERE slot_name=%s", (replica.name,))
         replica.close()
-    print("PASS: six databases on four workers, paused WAL replay, initial COPY, concurrent INSERT/UPDATE/DELETE, materialized view refresh, final barriers, sequences and slot cleanup", flush=True)
+    print("PASS: eight databases including gamefarm and bdc_workspace on four workers, paused WAL replay, initial COPY, concurrent INSERT/UPDATE/DELETE, materialized view refresh, final barriers, sequences and slot cleanup", flush=True)
 
 
 if __name__ == "__main__":

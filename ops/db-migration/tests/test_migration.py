@@ -57,6 +57,9 @@ class FakeKube:
                     "availableReplicas": count, "replicas": count}}
         return {"items": []}
 
+    def can_patch_secret(self, name):
+        return True
+
     def can_scale(self, name):
         return True
 

@@ -56,6 +56,14 @@ class Kube:
         status = result.get("status", {})
         return status.get("allowed") is True and not status.get("evaluationError")
 
+    def can_patch_secret(self, name):
+        result = self.request("POST", "selfsubjectaccessreviews", body={
+            "apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+            "spec": {"resourceAttributes": {"namespace": self.namespace,
+                "verb": "patch", "group": "", "resource": "secrets", "name": name}}})
+        status = result.get("status", {})
+        return status.get("allowed") is True and not status.get("evaluationError")
+
     def secret(self, name):
         return {key: base64.b64decode(value).decode() for key, value in self.get("secrets", name).get("data", {}).items()}
 

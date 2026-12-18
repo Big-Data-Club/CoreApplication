@@ -31,6 +31,16 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(permitted, expected)
 
 
+    def test_dedicated_url_secret_read_and_patch_permissions(self):
+        from runner import URL_BINDINGS
+        rbac = (ROOT / "k3s/db-migration/rbac.yaml").read_text()
+        rules = re.findall(r"resources: \[secrets\]\s+resourceNames: \[([^\]]+)\]\s+verbs: \[([^\]]+)\]", rbac)
+        for secret in URL_BINDINGS:
+            for verb in ("get", "patch"):
+                self.assertTrue(any(secret in {s.strip() for s in names.split(",")}
+                                    and verb in {v.strip() for v in verbs.split(",")}
+                                    for names, verbs in rules), (secret, verb))
+
     @unittest.skipUnless(shutil.which("kubectl"), "Kustomize is validated separately on the CI host")
     def test_renderer_pins_both_images_without_credentials_or_migration_jobs(self):
         deploy = load_script("deploy-db-migration")
