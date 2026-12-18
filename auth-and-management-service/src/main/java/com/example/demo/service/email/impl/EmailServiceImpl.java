@@ -52,6 +52,16 @@ public class EmailServiceImpl implements EmailService {
                 emailTemplateProvider.buildRecruitmentConfirmationHtml(name, department));
     }
 
+    @Override
+    public void sendSeminarConfirmationEmail(String to, String name, String eventTitle, String sessions, String lang) {
+        boolean isEn = "en".equalsIgnoreCase(lang != null ? lang.trim() : "");
+        String subject = isEn
+                ? "Green AI Seminar & Workshop 2026 - Registration Received (Please Await Confirmation)"
+                : "Green AI Seminar & Workshop 2026 - Đã nhận đăng ký (Vui lòng chờ xác nhận)";
+        emailSender.send(to, subject,
+                emailTemplateProvider.buildSeminarConfirmationHtml(name, eventTitle, sessions, lang));
+    }
+
     @Async("emailExecutor")
     public CompletableFuture<Void> sendWelcomeEmailAsync(String to, String name, String tempPassword) {
         return CompletableFuture.runAsync(() -> sendWelcomeEmail(to, name, tempPassword));
@@ -95,6 +105,12 @@ public class EmailServiceImpl implements EmailService {
     @Override
     public CompletableFuture<Void> sendRecruitmentConfirmationAsync(String to, String name, String department) {
         return CompletableFuture.runAsync(() -> sendRecruitmentConfirmationEmail(to, name, department));
+    }
+
+    @Async("emailExecutor")
+    @Override
+    public CompletableFuture<Void> sendSeminarConfirmationAsync(String to, String name, String eventTitle, String sessions, String lang) {
+        return CompletableFuture.runAsync(() -> sendSeminarConfirmationEmail(to, name, eventTitle, sessions, lang));
     }
 
     @Async("virtualThreadExecutor")

@@ -330,4 +330,99 @@ public class EmailHtmlTemplate implements EmailTemplateProvider{
             </html>
             """.formatted(safeName, safeDepartment);
     }
+
+    @Override
+    public String buildSeminarConfirmationHtml(String name, String eventTitle, String sessions, String lang) {
+        String safeName = HtmlUtils.htmlEscape(name);
+        String safeEvent = eventTitle == null || eventTitle.isBlank()
+                ? "Fundamentals of Green AI & Optimizing LLMs for Edge Devices"
+                : HtmlUtils.htmlEscape(eventTitle);
+        String safeSessions = sessions == null || sessions.isBlank()
+                ? "Seminar (22-23/12/2026)"
+                : HtmlUtils.htmlEscape(sessions);
+        boolean isEn = "en".equalsIgnoreCase(lang != null ? lang.trim() : "");
+        String materialsUrl = "https://drive.google.com/drive/folders/12NW4XDrUZTk_dozdi2EpIZQ28JGrA0aX?usp=sharing";
+
+        if (isEn) {
+            return """
+                <!DOCTYPE html>
+                <html lang="en">
+                <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+                <body style="margin:0;padding:0;background:#f4faf5;font-family:Arial,sans-serif;color:#1e293b;">
+                  <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" style="padding:32px 12px;background:#f4faf5;">
+                    <tr><td align="center">
+                      <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #bbf7d0;border-radius:16px;overflow:hidden;">
+                        <tr><td style="height:6px;background:linear-gradient(90deg,#14532d,#16a34a,#22c55e);"></td></tr>
+                        <tr><td style="padding:32px 32px 14px;text-align:center;">
+                          <div style="display:inline-block;padding:6px 14px;border-radius:999px;background:#166534;color:#ffffff;font-size:12px;font-weight:700;letter-spacing:1px;">GREEN AI · SEMINAR &amp; WORKSHOP</div>
+                          <h1 style="margin:16px 0 0;font-size:22px;color:#14532d;">Registration Received — Please Await Confirmation</h1>
+                        </td></tr>
+                        <tr><td style="padding:12px 32px 28px;font-size:15px;line-height:1.65;color:#334155;">
+                          <p>Hello <strong>%s</strong>,</p>
+                          <p>Thank you for registering for <strong>%s</strong> (22–25 December 2026 at HCMUT Campus 1, taught by Prof. Ha Hoai Phuong — UiT The Arctic University of Norway).</p>
+                          <div style="margin:16px 0;padding:14px 16px;border-radius:12px;background:#f0fdf4;border:1px solid #bbf7d0;">
+                            <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#166534;margin-bottom:4px;">Selected Track</div>
+                            <div style="font-size:15px;font-weight:700;color:#0f172a;">%s</div>
+                          </div>
+                          <div style="margin:16px 0;padding:14px 16px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;">
+                            <strong>Status: Pending Confirmation</strong><br>
+                            The organizing committee has recorded your registration. Participation details, classroom information, and preparation instructions will be sent to this email address. If you applied for the Workshop (limited to 30 seats), you will receive an additional selection result email once confirmed.
+                          </div>
+                          <p>You can preview the program materials and pre-task instructions here:<br>
+                            <a href="%s" target="_blank" style="color:#15803d;font-weight:700;">Program Materials &amp; Pre-task Guide (Google Drive)</a>
+                          </p>
+                          <p style="margin-bottom:0;">Please keep an eye on your inbox for updates. Contact: <a href="mailto:hpcc@hcmut.edu.vn" style="color:#15803d;">hpcc@hcmut.edu.vn</a> · <a href="mailto:bdc@hcmut.edu.vn" style="color:#15803d;">bdc@hcmut.edu.vn</a>.</p>
+                        </td></tr>
+                        <tr><td style="padding:20px 32px;background:#14532d;text-align:center;font-size:12px;line-height:1.5;color:#dcfce7;">
+                          HPCC &times; Big Data Club · Ho Chi Minh City University of Technology (HCMUT, VNU-HCM)<br>
+                          This is an automated acknowledgment email. Please wait for our official confirmation.
+                        </td></tr>
+                      </table>
+                    </td></tr>
+                  </table>
+                </body>
+                </html>
+                """.formatted(safeName, safeEvent, safeSessions, materialsUrl);
+        }
+
+        return """
+            <!DOCTYPE html>
+            <html lang="vi">
+            <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+            <body style="margin:0;padding:0;background:#f4faf5;font-family:Arial,sans-serif;color:#1e293b;">
+              <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" style="padding:32px 12px;background:#f4faf5;">
+                <tr><td align="center">
+                  <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #bbf7d0;border-radius:16px;overflow:hidden;">
+                    <tr><td style="height:6px;background:linear-gradient(90deg,#14532d,#16a34a,#22c55e);"></td></tr>
+                    <tr><td style="padding:32px 32px 14px;text-align:center;">
+                      <div style="display:inline-block;padding:6px 14px;border-radius:999px;background:#166534;color:#ffffff;font-size:12px;font-weight:700;letter-spacing:1px;">GREEN AI · SEMINAR &amp; WORKSHOP</div>
+                      <h1 style="margin:16px 0 0;font-size:22px;color:#14532d;">Đã ghi nhận đăng ký — Vui lòng chờ xác nhận</h1>
+                    </td></tr>
+                    <tr><td style="padding:12px 32px 28px;font-size:15px;line-height:1.65;color:#334155;">
+                      <p>Chào <strong>%s</strong>,</p>
+                      <p>Cảm ơn bạn đã đăng ký và chia sẻ với chương trình <strong>%s</strong> (22–25/12/2026 tại ĐH Bách Khoa TP.HCM, do GS. Hà Hoài Phương — ĐH Bắc Cực Na Uy UiT giảng dạy).</p>
+                      <div style="margin:16px 0;padding:14px 16px;border-radius:12px;background:#f0fdf4;border:1px solid #bbf7d0;">
+                        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#166534;margin-bottom:4px;">Phần đăng ký</div>
+                        <div style="font-size:15px;font-weight:700;color:#0f172a;">%s</div>
+                      </div>
+                      <div style="margin:16px 0;padding:14px 16px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;">
+                        <strong>Trạng thái: Đã nhận phản hồi — Vui lòng chờ confirm</strong><br>
+                        Ban tổ chức đã ghi nhận đăng ký của bạn. Thông tin chi tiết tham gia, phòng học và hướng dẫn chuẩn bị sẽ được gửi qua email này. Nếu bạn đăng ký Workshop (tối đa 30 suất), bạn sẽ nhận thêm thông báo kết quả xét đăng ký và xác nhận chính thức qua email.
+                      </div>
+                      <p>Bạn có thể xem trước tài liệu và hướng dẫn làm phần pre-task tại đây:<br>
+                        <a href="%s" target="_blank" style="color:#15803d;font-weight:700;">Tài liệu chương trình và hướng dẫn chuẩn bị (Google Drive)</a>
+                      </p>
+                      <p style="margin-bottom:0;">Bạn nhớ kiểm tra email để cập nhật thông tin nhé! Liên hệ hỗ trợ: <a href="mailto:hpcc@hcmut.edu.vn" style="color:#15803d;">hpcc@hcmut.edu.vn</a> · <a href="mailto:bdc@hcmut.edu.vn" style="color:#15803d;">bdc@hcmut.edu.vn</a>.</p>
+                    </td></tr>
+                    <tr><td style="padding:20px 32px;background:#14532d;text-align:center;font-size:12px;line-height:1.5;color:#dcfce7;">
+                      HPCC &times; Big Data Club · Trường Đại học Bách Khoa, ĐHQG-HCM<br>
+                      Đây là email xác nhận tự động đã tiếp nhận phản hồi, vui lòng chờ email confirm từ Ban Tổ Chức.
+                    </td></tr>
+                  </table>
+                </td></tr>
+              </table>
+            </body>
+            </html>
+            """.formatted(safeName, safeEvent, safeSessions, materialsUrl);
+    }
 }

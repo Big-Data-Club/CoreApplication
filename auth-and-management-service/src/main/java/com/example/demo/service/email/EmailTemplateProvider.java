@@ -6,4 +6,5 @@ public interface EmailTemplateProvider {
     String buildPasswordChangedHtml(String name);
     String buildForgotPasswordHtml(String name, String token);
     String buildRecruitmentConfirmationHtml(String name, String department);
+    String buildSeminarConfirmationHtml(String name, String eventTitle, String sessions, String lang);
 }
