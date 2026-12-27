@@ -49,6 +49,7 @@ def get_student_profile(user_id: int, course_id: int, x_ai_secret: Optional[str]
 def get_teaching_signals(
     course_id: int, x_ai_secret: Optional[str] = Header(None, alias="X-AI-Secret"),
 ):
+    # The calling service verifies the teacher's course membership before requesting aggregates.
     verify_secret(x_ai_secret)
     return {"concepts": lakehouse_service.get_teaching_signals(course_id)}
 

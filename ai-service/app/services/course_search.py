@@ -36,7 +36,7 @@ class SearchScope:
 
 
 async def search_scope(client: httpx.AsyncClient, request: CourseSearchRequest) -> SearchScope:
-    # Resolve membership on every request so revoked access takes effect before retrieval.
+    # Resolve membership before each search or profile read, including after role changes.
     res = await client.get(
         f"{settings.lms_service_url.rstrip('/')}/api/v1/courses/{request.course_id}/search-scope",
         headers={"X-API-Secret": settings.ai_service_secret, "X-User-Id": str(request.user_id)},
