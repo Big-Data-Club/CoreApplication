@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// CourseSearchScope selects the lessons available to the authenticated user in the acting role.
 func (h *AIHandler) CourseSearchScope(c *gin.Context) {
 	courseID, err := strconv.ParseInt(c.Param("courseId"), 10, 64)
 	role := c.Query("role")

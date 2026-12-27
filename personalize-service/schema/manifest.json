@@ -4,7 +4,7 @@
   "inputs": [
     {
       "path": "app/services/lakehouse.py",
-      "sha256": "f41e0d03418f7d1be11a57bc907d69755333a1e976769ef1ad88303b4dbd8212"
+      "sha256": "3d5f6e898b1e643ef392aae4b85fb1417df7e1cb558cb29ca43828b9e5bf1d06"
     },
     {
       "path": "migrations/releases/2026-11/V20261105__notebook_annotations.sql",
