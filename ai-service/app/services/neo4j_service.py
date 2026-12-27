@@ -485,6 +485,7 @@ class Neo4jService:
         max_nodes: int = 40,
         max_edges: int = 64,
         course_id: int | None = None,
+        allowed_node_ids: list[int] | None = None,
     ) -> dict[str, Any]:
         """
         Expand a set of seed node_ids into a subgraph of related concepts.
@@ -523,6 +524,7 @@ class Neo4jService:
                                  -[:PREREQUISITE|EXTENDS|EQUIVALENT|RELATED|CONTRASTS_WITH*1..{depth}]-(neighbor:KnowledgeNode)
                     WHERE NOT neighbor.id IN $seed_ids
                       AND ($course_id IS NULL OR all(n IN nodes(path) WHERE n.course_id = $course_id))
+                      AND ($allowed_ids IS NULL OR all(n IN nodes(path) WHERE n.id IN $allowed_ids))
                     WITH DISTINCT neighbor,
                          MIN(length(path)) AS hops
                     ORDER BY hops, neighbor.id
@@ -536,6 +538,7 @@ class Neo4jService:
                     """, timeout=_settings.graph_retrieval_timeout_sec),
                     seed_ids=node_ids,
                     course_id=course_id,
+                    allowed_ids=allowed_node_ids,
                     limit=max_nodes,
                 )
                 expanded = [dict(r) async for r in result]
@@ -568,7 +571,7 @@ class Neo4jService:
 
         except Exception as exc:
             logger.warning("get_concept_context failed (non-fatal): %s", exc)
-            return {"seed_node_ids": node_ids, "expanded_nodes": [], "edges": []}
+            return {"seed_node_ids": node_ids, "expanded_nodes": [], "edges": [], "unavailable": True}
 
     # ── GraphRAG: Prerequisite Chain ──────────────────────────────────────────
 
@@ -577,6 +580,7 @@ class Neo4jService:
         target_node_id: int,
         max_depth: int = 4,
         course_id: int | None = None,
+        allowed_node_ids: list[int] | None = None,
     ) -> list[dict]:
         """
         Return the ordered prerequisite chain leading TO `target_node_id`.
@@ -601,7 +605,8 @@ class Neo4jService:
                     Query(f"""
                     MATCH path = (prereq:KnowledgeNode)
                                  -[:PREREQUISITE*1..{max_depth}]->(target:KnowledgeNode {{id: $target_id}})
-                    WHERE $course_id IS NULL OR all(n IN nodes(path) WHERE n.course_id = $course_id)
+                    WHERE ($course_id IS NULL OR all(n IN nodes(path) WHERE n.course_id = $course_id))
+                      AND ($allowed_ids IS NULL OR all(n IN nodes(path) WHERE n.id IN $allowed_ids))
                     WITH nodes(path) AS path_nodes, length(path) AS path_len
                     ORDER BY path_len DESC
                     LIMIT 1
@@ -613,6 +618,7 @@ class Neo4jService:
                     """, timeout=_settings.graph_retrieval_timeout_sec),
                     target_id=target_node_id,
                     course_id=course_id,
+                    allowed_ids=allowed_node_ids,
                 )
                 return [dict(r) async for r in result]
 

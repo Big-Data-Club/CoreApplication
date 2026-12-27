@@ -99,6 +99,11 @@ class GraphRAGContext:
     seed_node_ids: list[int] = field(default_factory=list)
     expanded_node_ids: list[int] = field(default_factory=list)
     total_candidates: int = 0
+    base_ranks: dict[int, int] = field(default_factory=dict)
+    graph_chunk_ids: set[int] = field(default_factory=set)
+    boosted_chunk_ids: set[int] = field(default_factory=set)
+    base_failed: bool = False
+    graph_status: str = "disabled"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -127,6 +132,8 @@ class GraphRAGService:
         weak_node_ids: list[int] | None = None,
         content_ids: list[int] | None = None,
         graph_enabled: bool = True,
+        direct_search: bool = False,
+        allowed_node_ids: list[int] | None = None,
     ) -> GraphRAGContext:
         """
         Execute the full GraphRAG retrieval pipeline.
@@ -161,43 +168,64 @@ class GraphRAGService:
 
         # ── Phase 1: Standard hierarchical retrieval ──────────────────────────
         try:
-            raw_chunks, resolved_scope = await rag_service.search_hierarchical(
-                query=query,
-                course_id=course_id,
-                content_id=content_id,
-                top_k=top_k * 3,          # fetch wider for re-ranking
-                min_similarity=min_similarity,
-                expansion_enabled=expansion_enabled,
-                max_expansion_level=max_expansion_level,
-                content_ids=content_ids,
-                skip_rerank=True,
-                skip_hydration=True,
-            )
+            if direct_search:
+                # Search-only requests use the caller's exact authorized IDs and
+                # avoid the chat path's scope and translation fallbacks.
+                raw_chunks = await rag_service.search(
+                    query=query, course_id=course_id, content_id=content_id,
+                    content_ids=content_ids, top_k=top_k * 3, min_similarity=min_similarity,
+                )
+                resolved_scope = "content_ids"
+            else:
+                raw_chunks, resolved_scope = await rag_service.search_hierarchical(
+                    query=query,
+                    course_id=course_id,
+                    content_id=content_id,
+                    top_k=top_k * 3,          # fetch wider for re-ranking
+                    min_similarity=min_similarity,
+                    expansion_enabled=expansion_enabled,
+                    max_expansion_level=max_expansion_level,
+                    content_ids=content_ids,
+                    skip_rerank=True,
+                    skip_hydration=True,
+                )
         except Exception as exc:
             logger.error("GraphRAG Phase 1 (standard retrieval) failed: %s", exc)
             raw_chunks = []
             resolved_scope = "error"
+            ctx.base_failed = True
 
         ctx.total_candidates = len(raw_chunks)
+        ctx.base_ranks = {chunk.chunk_id: rank for rank, chunk in enumerate(raw_chunks, 1)}
 
+        if graph_enabled and not (settings.graphrag_enabled and settings.neo4j_enabled):
+            ctx.graph_status = "unavailable"
         if not graph_enabled or not settings.graphrag_enabled or not settings.neo4j_enabled:
             ctx.ranked_chunks = await self._finalize(query, raw_chunks, top_k)
             return ctx
 
-        seed_node_ids = self._extract_node_ids(raw_chunks)[:settings.graph_max_seed_nodes]
+        allowed_nodes = None if allowed_node_ids is None else set(allowed_node_ids)
+        seed_node_ids = [
+            node_id for node_id in self._extract_node_ids(raw_chunks)
+            if allowed_nodes is None or node_id in allowed_nodes
+        ][:settings.graph_max_seed_nodes]
         ctx.seed_node_ids = seed_node_ids
         if not seed_node_ids:
+            ctx.graph_status = "no_seeds"
             ctx.ranked_chunks = await self._finalize(query, raw_chunks, top_k)
             return ctx
 
         # All optional graph I/O shares one deadline after base retrieval.
         deadline = time.monotonic() + settings.graph_retrieval_timeout_sec
+        graph_scope = {} if allowed_node_ids is None else {"allowed_node_ids": allowed_node_ids}
         graph_data, prereq_chain, seed_node_meta = await asyncio.gather(
-            self._within_deadline(self._expand_graph(seed_node_ids, course_id), deadline, {}),
-            self._within_deadline(self._get_prereq_chain(seed_node_ids[0], course_id), deadline, []),
+            self._within_deadline(self._expand_graph(seed_node_ids, course_id, **graph_scope), deadline, None),
+            self._within_deadline(self._get_prereq_chain(seed_node_ids[0], course_id, **graph_scope), deadline, []),
             self._within_deadline(self._fetch_node_metadata(seed_node_ids), deadline, []),
         )
 
+        ctx.graph_status = "completed" if graph_data and not graph_data.get("unavailable") else "unavailable"
+        graph_data = graph_data or {}
         expanded_nodes_raw = graph_data.get("expanded_nodes", [])[:settings.graph_max_expanded_nodes]
         edges_raw = graph_data.get("edges", [])[:settings.graph_max_edges]
         expanded_node_ids = [n["id"] for n in expanded_nodes_raw]
@@ -279,11 +307,15 @@ class GraphRAGService:
             weak_set = set(weak_node_ids or [])
             has_weak_prereq = any(nid in weak_set for nid in prereq_node_ids)
             if has_weak_prereq:
+                before = {chunk.chunk_id: chunk.similarity for chunk in all_chunks}
                 all_chunks = rag_service.graph_boost_rerank(
                     chunks=all_chunks,
                     prereq_path_node_ids=prereq_node_ids,
                     boost_factor=settings.graph_prereq_boost,
                 )
+                ctx.boosted_chunk_ids = {
+                    chunk.chunk_id for chunk in all_chunks if before[chunk.chunk_id] != chunk.similarity
+                }
 
         # Attach mastery scores to concept nodes
         if weak_node_ids:
@@ -296,6 +328,7 @@ class GraphRAGService:
         # Reserve slots for graph evidence instead of letting base hits fill
         # the entire reranker input. Keep the prerequisite boost ordering.
         graph_ids = {c.chunk_id for c in neighbor_chunks}
+        ctx.graph_chunk_ids = graph_ids
         graph_candidates = [c for c in all_chunks if c.chunk_id in graph_ids][:4]
         base_candidates = [c for c in all_chunks if c.chunk_id not in graph_ids][:top_k]
         candidate_ids = {c.chunk_id for c in base_candidates + graph_candidates}
@@ -304,9 +337,9 @@ class GraphRAGService:
         candidates = [c for c in all_chunks if c.chunk_id in candidate_ids]
         ctx.ranked_chunks = await self._finalize(query, candidates, top_k)
         logger.info(
-            "GraphRAG retrieve: query='%s' seed_nodes=%d expanded=%d "
+            "GraphRAG retrieve: seed_nodes=%d expanded=%d "
             "raw_chunks=%d neighbor_chunks=%d final=%d prereq_len=%d elapsed_ms=%.1f",
-            query[:60], len(seed_node_ids), len(expanded_node_ids),
+            len(seed_node_ids), len(expanded_node_ids),
             len(raw_chunks), len(neighbor_chunks), len(ctx.ranked_chunks),
             len(prereq_node_ids),
             (time.monotonic() - started) * 1000,
@@ -358,7 +391,8 @@ class GraphRAGService:
                     len(candidates), len(selected), (time.monotonic() - started) * 1000)
         return selected
 
-    async def _expand_graph(self, seed_node_ids: list[int], course_id: int | None = None) -> dict:
+    async def _expand_graph(self, seed_node_ids: list[int], course_id: int | None = None,
+                            allowed_node_ids: list[int] | None = None) -> dict:
         from app.services.neo4j_service import neo4j_service
         return await neo4j_service.get_concept_context(
             node_ids=seed_node_ids,
@@ -366,14 +400,17 @@ class GraphRAGService:
             max_nodes=settings.graph_max_expanded_nodes,
             max_edges=settings.graph_max_edges,
             course_id=course_id,
+            **({"allowed_node_ids": allowed_node_ids} if allowed_node_ids is not None else {}),
         )
 
-    async def _get_prereq_chain(self, target_node_id: int, course_id: int | None = None) -> list[dict]:
+    async def _get_prereq_chain(self, target_node_id: int, course_id: int | None = None,
+                                allowed_node_ids: list[int] | None = None) -> list[dict]:
         from app.services.neo4j_service import neo4j_service
         return await neo4j_service.get_prerequisite_chain(
             target_node_id=target_node_id,
             max_depth=4,
             course_id=course_id,
+            **({"allowed_node_ids": allowed_node_ids} if allowed_node_ids is not None else {}),
         )
 
     async def _fetch_node_metadata(self, node_ids: list[int]) -> list[dict]:

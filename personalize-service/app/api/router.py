@@ -45,6 +45,14 @@ def get_student_profile(user_id: int, course_id: int, x_ai_secret: Optional[str]
     return profile
 
 
+@router.get("/personalize/teaching/course/{course_id}")
+def get_teaching_signals(
+    course_id: int, x_ai_secret: Optional[str] = Header(None, alias="X-AI-Secret"),
+):
+    verify_secret(x_ai_secret)
+    return {"concepts": lakehouse_service.get_teaching_signals(course_id)}
+
+
 @router.get("/personalize/student/{user_id}/onboarding")
 def get_onboarding_profile(user_id: int, x_ai_secret: Optional[str] = Header(None, alias="X-AI-Secret")):
     verify_secret(x_ai_secret)

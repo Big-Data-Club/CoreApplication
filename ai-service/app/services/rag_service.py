@@ -52,6 +52,8 @@ class RetrievedChunk:
     language: str
     child_text: str | None = None
     parent_chunk_id: int | None = None
+    vector_rank: int | None = None
+    keyword_rank: int | None = None
 
 
 # ── Column helpers (pgvector legacy path) ─────────────────────────────────────
@@ -723,6 +725,7 @@ class RAGService:
         for rank, item in enumerate(vector_results):
             cid = item.chunk_id
             scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank + 1)
+            item.vector_rank = rank + 1
             items[cid] = item
 
         # 2. Process keyword results (with keyword_weight boost for exact factual queries)
@@ -734,6 +737,7 @@ class RAGService:
                 # high similarity (e.g. 0.75) so it survives min_similarity checks
                 item.similarity = 0.75
                 items[cid] = item
+            items[cid].keyword_rank = rank + 1
 
         # Sort all chunks by their RRF score descending
         sorted_ids = sorted(scores, key=lambda x: scores[x], reverse=True)

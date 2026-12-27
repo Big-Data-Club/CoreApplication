@@ -432,6 +432,8 @@ func main() {
 			flexCourses.POST("/:courseId/sections", courseHandler.CreateSection)
 			flexCourses.GET("/:courseId/sections", courseHandler.ListSections)
 			flexCourses.POST("/:courseId/authoring-context", courseHandler.AuthoringSources)
+			flexCourses.GET("/:courseId/search-scope", aiHandler.CourseSearchScope)
+			flexCourses.GET("/searchable", aiHandler.SearchableCourses)
 			flexCourses.GET("/my", courseHandler.ListMyCourses)
 			// MCP writes are authorized by its own course-owner gate and call
 			// through the AI service using X-API-Secret. Keep their LMS routes

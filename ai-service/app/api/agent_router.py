@@ -18,6 +18,8 @@ other ai-service endpoints) or accept proxied JWT from lms-service.
 from __future__ import annotations
 
 import logging
+
+import httpx
 from typing import Optional
 
 from fastapi import APIRouter, Header, HTTPException, Request, Query
@@ -28,6 +30,7 @@ from pydantic import BaseModel, Field
 from app.agents.core.orchestrator import handle_chat_message
 from app.agents.memory.mtm import mtm
 from app.core.config import get_settings
+from app.services.course_search import CourseSearchRequest, run_course_search, search_scope
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -107,6 +110,23 @@ def _verify_secret(x_ai_secret: str | None):
     """Verify the X-AI-Secret header."""
     if not x_ai_secret or x_ai_secret != settings.ai_service_secret:
         raise HTTPException(status_code=401, detail="Invalid AI service secret")
+
+
+@router.post("/course-search")
+async def course_search_endpoint(
+    body: CourseSearchRequest,
+    x_ai_secret: str | None = Header(None, alias="X-AI-Secret"),
+):
+    _verify_secret(x_ai_secret)
+    async with httpx.AsyncClient(timeout=5) as client:
+        try:
+            scope = await search_scope(client, body)
+            return await run_course_search(body, scope, client)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Course unavailable for this role") from None
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            logger.warning("Course search unavailable", exc_info=True)
+            raise HTTPException(status_code=503, detail="Course search unavailable") from None
 
 
 # -- SSE Chat Endpoint -------------------------------------------------------

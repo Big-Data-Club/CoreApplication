@@ -736,3 +736,33 @@ calls time out after 150 seconds; failure is published as `failed`. LMS pending
 state and job scope expire after 24 hours. AI prunes saved results older than 24
 hours on subsequent analysis processing. Queue failure returns 503; no result is
 presented as completed. Rollback the producer/UI first when removing worker support.
+
+### Tra cứu theo vai trò trong AI Cowork
+
+The frontend signs requests through `POST /api/ai/agents/course-search` and
+passes only the authenticated subject to AI. LMS authorizes the combination of
+subject, acting role and course through `GET /api/v1/courses/:id/search-scope`.
+`GET /api/v1/courses/searchable` uses the same membership predicate. Students
+require an accepted enrollment and see published chapters and lessons of a
+published course. Teachers require ownership or co-teaching and can include
+drafts in their own courses. Archived courses are excluded.
+
+AI uses the authorized content IDs for hybrid retrieval and derives an
+allowlist of source-backed graph nodes from its own index. Graph paths stay
+within that allowlist. The response contains bounded excerpts and observed
+retrieval stages. Search requests do not use chat sessions, model-generated
+answers or query translation. Student review signals are optional per search
+and come from the exact course's learner snapshot. Teacher course profiles use
+30-day Quick Check aggregates for concepts with at least five distinct learners
+and three incorrect attempts. The API returns no individual learner records
+to teachers. The teaching panel also displays current indexing failures from
+LMS. Existing learning notification and email event contracts are unaffected.
+
+Deploy LMS scope endpoints and Personalize teaching signals before AI and the
+frontend. No schema migration is required. Use
+`ai-service/scripts/eval_course_search.py` against a test course with a JSON
+array of labeled examples such as
+`[{"query":"consumer group","expected_content_ids":[123]}]`. It compares
+hit rate, reciprocal rank and latency at five results for hybrid, graph and
+student-personalized search. Run with an authorized test account and provide
+`AI_SERVICE_SECRET` via the environment.

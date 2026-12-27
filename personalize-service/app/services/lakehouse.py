@@ -498,6 +498,27 @@ class LakehouseService:
             "check_accuracy": None, "struggle_nodes": [],
         }
 
+    def get_teaching_signals(self, course_id: int) -> list[dict]:
+        """Return recent concept-level patterns with a minimum cohort size."""
+        with self.lock:
+            rows = self.conn.execute("""
+                SELECT node_id, COUNT(DISTINCT user_id) AS learners,
+                    COUNT(*) FILTER (WHERE action_type = 'quick_check_incorrect') AS incorrect,
+                    COUNT(*) AS attempts
+                FROM unified_interactions
+                WHERE course_id = ? AND node_id IS NOT NULL
+                    AND created_at >= CURRENT_TIMESTAMP - INTERVAL '30 days'
+                    AND action_type IN ('quick_check_correct', 'quick_check_incorrect')
+                GROUP BY node_id
+                HAVING learners >= 5 AND incorrect >= 3
+                ORDER BY incorrect::DOUBLE / COUNT(*) DESC, learners DESC, node_id
+                LIMIT 12
+            """, (course_id,)).fetchall()
+        return [
+            {"node_id": node_id, "learner_count": learners, "incorrect_checks": incorrect, "total_checks": attempts}
+            for node_id, learners, incorrect, attempts in rows
+        ]
+
     def refresh_student_profile(self, user_id: int, course_id: int) -> Dict[str, Any]:
         """
         Compute Gold student profile metrics using DuckDB.
