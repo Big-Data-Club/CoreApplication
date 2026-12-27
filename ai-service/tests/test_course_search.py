@@ -32,6 +32,7 @@ async def test_search_uses_only_lms_sources_and_allowlisted_graph(monkeypatch):
         return RetrievedChunk(content_id, "excerpt", 0.45, "pdf", 3, None, None, content_id, 4, "vi", vector_rank=2)
 
     allowed = chunk(100)
+    allowed.child_text = "## Figures\n\n" + ("Figure caption. " * 76) + "\n\n![Figure](https://example.test/figure.png)"
     context = GraphRAGContext(query="query", ranked_chunks=[chunk(101), allowed], base_ranks={100: 5})
     retrieve = AsyncMock(return_value=context)
     monkeypatch.setattr(course_search.graphrag_service, "retrieve", retrieve)
@@ -47,8 +48,10 @@ async def test_search_uses_only_lms_sources_and_allowlisted_graph(monkeypatch):
     kwargs = retrieve.await_args.kwargs
     assert (kwargs["content_ids"], kwargs["allowed_node_ids"], kwargs["weak_node_ids"]) == ([100], [4], [4])
     assert kwargs["direct_search"] is True
+    assert kwargs["top_k"] == 10
     assert [(hit["rank"], hit["reference"]["content_id"]) for hit in result["results"]] == [(1, 100)]
     assert result["results"][0]["trace"]["vector_rank"] == 2
+    assert result["results"][0]["reference"]["content"] == allowed.child_text
     assert result["trace"]["personalization"] == "no_match"
 
 

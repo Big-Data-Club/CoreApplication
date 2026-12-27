@@ -24,7 +24,7 @@ class CourseSearchRequest(BaseModel):
     query: str = Field(default="", max_length=1000)
     graph: bool = True
     personalize: bool = False
-    limit: int = Field(default=8, ge=1, le=15)
+    limit: int = Field(default=10, ge=1, le=15)
 
 
 @dataclass
@@ -139,7 +139,8 @@ async def run_course_search(
             "chunk_id": chunk.chunk_id,
             "reference": {
                 "title": scope.titles[chunk.content_id],
-                "content": chunk.chunk_text[:1200],
+                # The stored match preserves Markdown and avoids repeated overlap from hydrated parents.
+                "content": chunk.child_text or chunk.chunk_text,
                 "source_type": "material",
                 "content_id": chunk.content_id,
                 "page_number": chunk.page_number,
